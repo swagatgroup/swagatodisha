@@ -12,16 +12,25 @@ import { formatDateForInput } from "../../utils/dateUtils";
 import { canEditApplication } from "../../utils/applicationStatuses";
 import { hasPower } from "../../utils/seniorPowers";
 import Swal from 'sweetalert2';
+import AcademicQualificationsSection from "./AcademicQualificationsSection";
+import UndertakingSection, { undertakingRules, validateUndertaking } from "./UndertakingSection";
+import { requiredQualifications, validateQualification, serializeQualifications, QUALIFICATION_LABELS } from "../../utils/qualifications";
 
 const BLANK_FORM = {
-    personalDetails: { fullName: '', fathersName: '', mothersName: '', dateOfBirth: '', aadharNumber: '', otrNumber: '', apaarId: '', gender: '', category: '' },
+    personalDetails: {
+        fullName: '', fathersName: '', mothersName: '', dateOfBirth: '', aadharNumber: '', otrNumber: '', apaarId: '', gender: '', category: '',
+        nationality: 'Indian', maritalStatus: '', hasDisability: false, disabilityType: '', disabilityPercentage: '', isExServiceman: false, exServicemanRelation: '',
+    },
     contactDetails: {
         email: '', primaryPhone: '', whatsappNumber: '',
-        currentAddress: { street: '', city: '', state: '', pincode: '', country: 'India' },
+        presentSameAsPermanent: false,
+        currentAddress: { street: '', city: '', district: '', state: '', pincode: '', country: 'India' },
         permanentAddress: { street: '', city: '', district: '', state: '', pincode: '', country: 'India' },
     },
-    courseDetails: { selectedCollege: '', selectedCourse: '', stream: '', campus: '' },
+    courseDetails: { selectedCollege: '', selectedCourse: '', stream: '', campus: '', board: '' },
     guardianDetails: { guardianName: '', relationship: '', guardianPhone: '', guardianEmail: '' },
+    academicQualifications: [],
+    undertaking: {},
     documents: [],
     termsAccepted: false,
     referralCode: '',
@@ -52,6 +61,8 @@ const SinglePageStudentRegistration = ({
     const [isEditingAccountData, setIsEditingAccountData] = useState(false);
     const [allowRegistration, setAllowRegistration] = useState(true);
     const [checkingSettings, setCheckingSettings] = useState(true);
+    // True once the saved application (if any) has loaded, so the photo pop-up knows if a photo exists
+    const [formReady, setFormReady] = useState(false);
 
     useEffect(() => {
         const fetchSettings = async () => {
@@ -141,56 +152,14 @@ const SinglePageStudentRegistration = ({
         }
     };
 
-    const [formData, setFormData] = useState({
-        personalDetails: {
-            fullName: "",
-            fathersName: "",
-            mothersName: "",
-            dateOfBirth: "",
-            
-            aadharNumber: "",
-            otrNumber: "",
-            apaarId: "",
-            gender: "",
-            category: "",
-        },
-        contactDetails: {
-            email: "",
-            primaryPhone: "",
-            whatsappNumber: "",
-            currentAddress: {
-                street: "",
-                city: "",
-                state: "",
-                pincode: "",
-                country: "India",
-            },
-            permanentAddress: {
-                street: "",
-                city: "",
-                district: "",
-                state: "",
-                pincode: "",
-                country: "India",
-            },
-        },
-        courseDetails: {
-            selectedCollege: "",
-            selectedCourse: "",
-            stream: "",
-            campus: "",
-        },
-        guardianDetails: {
-            guardianName: "",
-            relationship: "",
-            guardianPhone: "",
-            guardianEmail: "",
-        },
-        documents: [],
-        termsAccepted: false,
-        referralCode: "",
-        password: "",
-    });
+    const [formData, setFormData] = useState(() => JSON.parse(JSON.stringify(BLANK_FORM)));
+    // Boards, streams and subjects for previous qualifications (Website Management > Academic Subjects)
+    const [catalog, setCatalog] = useState({ boards: [], streams: [] });
+    useEffect(() => {
+        api.get('/api/qualification-catalog', { silent: true })
+            .then((res) => { if (res.data?.success) setCatalog(res.data.data); })
+            .catch(() => { /* the form still works with typed-in boards and subjects */ });
+    }, []);
 
     // Fetch colleges on mount
     const fetchColleges = async () => {
@@ -221,6 +190,43 @@ const SinglePageStudentRegistration = ({
     // Selected course record (category, sessions, semesters, duration come from here)
     const getSelectedCourseData = () =>
         getCoursesForCollege().find(c => c.courseName === formData.courseDetails.selectedCourse) || null;
+
+    // Decides which previous qualifications are required (set per course by the admin)
+    const admissionLevel = getSelectedCourseData()?.admissionLevel;
+    const undertakingRule = undertakingRules({ userRole, referralMode });
+
+    // Present address saved as a copy of the permanent one when "same" is ticked
+    const contactForSave = (contact = formData.contactDetails) => ({
+        ...contact,
+        currentAddress: contact.presentSameAsPermanent ? { ...contact.permanentAddress } : contact.currentAddress,
+    });
+    // New parts of the application that every save sends
+    const extrasForSave = () => ({
+        academicQualifications: serializeQualifications(formData.academicQualifications || []),
+        undertaking: formData.undertaking || {},
+    });
+
+    const setPersonal = (patch) => setFormData((prev) => ({ ...prev, personalDetails: { ...prev.personalDetails, ...patch } }));
+    const setPresent = (patch) => setFormData((prev) => ({
+        ...prev,
+        contactDetails: { ...prev.contactDetails, currentAddress: { ...(prev.contactDetails.currentAddress || {}), ...patch } },
+    }));
+
+    // Photo / signature changes are saved to the draft straight away so they aren't lost
+    const updateUndertaking = (patch) => {
+        setFormData((prev) => {
+            const undertaking = {
+                ...(prev.undertaking || {}),
+                ...patch,
+                ...(userRole === 'agent' ? { agentName: user?.fullName || '' } : {}),
+            };
+            if (application?.applicationId && application.status === 'DRAFT') {
+                api.put(`/api/student-application/${application.applicationId}/save-draft`, { data: { undertaking } })
+                    .catch((err) => console.warn('Could not save undertaking to draft:', err?.response?.data || err?.message));
+            }
+            return { ...prev, undertaking };
+        });
+    };
 
     // BOARD course with several sessions: the student picks one; with one session it is used automatically
     const getSessionOptions = () => {
@@ -408,6 +414,9 @@ const SinglePageStudentRegistration = ({
                         const existingPersonalDetails = {
                             ...BLANK_FORM.personalDetails,
                             ...(existingData.personalDetails || {}),
+                            nationality: existingData.personalDetails?.nationality || 'Indian',
+                            maritalStatus: existingData.personalDetails?.maritalStatus || '',
+                            disabilityPercentage: existingData.personalDetails?.disabilityPercentage ?? '',
                             // Always prioritize user account name
                             fullName: userFullName || (existingData.personalDetails?.fullName || '').toUpperCase(),
                             dateOfBirth: existingData.personalDetails?.dateOfBirth ? convertISOToDDMMYYYY(existingData.personalDetails.dateOfBirth) : "",
@@ -425,6 +434,7 @@ const SinglePageStudentRegistration = ({
                                     ...BLANK_FORM.contactDetails.currentAddress,
                                     ...(existingData.contactDetails?.currentAddress || {})
                                 },
+                                presentSameAsPermanent: !!existingData.contactDetails?.presentSameAsPermanent,
                                 permanentAddress: {
                                     ...BLANK_FORM.contactDetails.permanentAddress,
                                     ...(existingData.contactDetails?.permanentAddress || {}),
@@ -439,6 +449,12 @@ const SinglePageStudentRegistration = ({
                                 ...BLANK_FORM.guardianDetails,
                                 ...(existingData.guardianDetails || {})
                             },
+                            academicQualifications: (existingData.academicQualifications || []).map(q => ({
+                                ...q,
+                                yearOfPassing: q.yearOfPassing ? String(q.yearOfPassing) : '',
+                                subjects: (q.subjects || []).map(sub => ({ ...sub, fullMarks: sub.fullMarks ?? '', marksObtained: sub.marksObtained ?? '' })),
+                            })),
+                            undertaking: existingData.undertaking || {},
                             documents: existingData.documents || [],
                             termsAccepted: existingData.termsAccepted || false,
                             referralCode: existingData.referralInfo?.referralCode || localStorage.getItem('pendingReferralCode') || "",
@@ -473,7 +489,7 @@ const SinglePageStudentRegistration = ({
             }
         };
 
-        loadExistingApplication();
+        loadExistingApplication().finally(() => setFormReady(true));
 
         return () => {
             clearInterval(interval);
@@ -529,6 +545,18 @@ const SinglePageStudentRegistration = ({
         if (formData.personalDetails.apaarId && formData.personalDetails.apaarId.length !== 12) {
             newErrors["personalDetails.apaarId"] = "APAAR ID must be 12 digits";
         }
+        if (!String(formData.personalDetails.nationality || '').trim()) {
+            newErrors["personalDetails.nationality"] = "Nationality is required";
+        }
+        if (!formData.personalDetails.maritalStatus) {
+            newErrors["personalDetails.maritalStatus"] = "Marital status is required";
+        }
+        if (formData.personalDetails.hasDisability && !formData.personalDetails.disabilityType) {
+            newErrors["personalDetails.disabilityType"] = "Choose the type of disability";
+        }
+        if (formData.personalDetails.isExServiceman && !formData.personalDetails.exServicemanRelation) {
+            newErrors["personalDetails.exServicemanRelation"] = "Choose who is the ex-serviceman";
+        }
 
         // Contact Details validation
         if (!formData.contactDetails.email.trim()) {
@@ -554,6 +582,18 @@ const SinglePageStudentRegistration = ({
         if (!formData.contactDetails.permanentAddress.pincode || formData.contactDetails.permanentAddress.pincode.length !== 6) {
             newErrors["contactDetails.permanentAddress.pincode"] = "Valid 6-digit pincode is required";
         }
+        // Present address (unless same as permanent)
+        if (!formData.contactDetails.presentSameAsPermanent) {
+            const present = formData.contactDetails.currentAddress || {};
+            ['street', 'city', 'district', 'state'].forEach((field) => {
+                if (!String(present[field] || '').trim()) {
+                    newErrors[`contactDetails.currentAddress.${field}`] = "Required (or tick 'Same as permanent address')";
+                }
+            });
+            if (!present.pincode || present.pincode.length !== 6) {
+                newErrors["contactDetails.currentAddress.pincode"] = "Valid 6-digit pincode is required";
+            }
+        }
 
         // Course Details validation
         if (!formData.courseDetails.selectedCollege) {
@@ -568,6 +608,9 @@ const SinglePageStudentRegistration = ({
         if (getSessionOptions().length > 1 && !getSessionOptions().includes(formData.courseDetails.session)) {
             newErrors["courseDetails.session"] = "Session selection is required";
         }
+        if (!String(formData.courseDetails.board || '').trim()) {
+            newErrors["courseDetails.board"] = "Board / university of this course is required";
+        }
 
         // Guardian Details validation
         if (!formData.guardianDetails.guardianName.trim()) {
@@ -579,6 +622,21 @@ const SinglePageStudentRegistration = ({
         if (!formData.guardianDetails.guardianPhone || formData.guardianDetails.guardianPhone.length !== 10) {
             newErrors["guardianDetails.guardianPhone"] = "Valid 10-digit guardian phone is required";
         }
+
+        // Previous qualifications: every level the course needs, each one complete
+        const qualifications = formData.academicQualifications || [];
+        const missingLevels = requiredQualifications(admissionLevel).filter(level => !qualifications.some(q => q.level === level));
+        if (missingLevels.length) {
+            newErrors["academic.required"] = `Add: ${missingLevels.map(l => QUALIFICATION_LABELS[l]).join(', ')}`;
+        }
+        qualifications.forEach((q, i) => {
+            Object.entries(validateQualification(q)).forEach(([field, message]) => {
+                newErrors[`academic.${i}.${field}`] = message;
+            });
+        });
+
+        // Photo & undertaking
+        Object.assign(newErrors, validateUndertaking(formData.undertaking, undertakingRule));
 
         // Terms validation
         if (!formData.termsAccepted) {
@@ -621,8 +679,9 @@ const SinglePageStudentRegistration = ({
                         await api.put(`/api/student-application/${application.applicationId}/save-draft`, {
                             data: {
                                 personalDetails: personalDetailsForSave,
-                                contactDetails: formData.contactDetails,
+                                contactDetails: contactForSave(),
                                 courseDetails: formData.courseDetails,
+                                ...extrasForSave(),
                                 guardianDetails: {
                                     ...formData.guardianDetails,
                                     relationship: normalizeGuardianRelationship(formData.guardianDetails?.relationship)
@@ -641,8 +700,9 @@ const SinglePageStudentRegistration = ({
                         };
                         const response = await api.post("/api/student-application/create", {
                             personalDetails: personalDetailsForSubmit,
-                            contactDetails: formData.contactDetails,
+                            contactDetails: contactForSave(),
                             courseDetails: formData.courseDetails,
+                            ...extrasForSave(),
                             guardianDetails: {
                                 ...formData.guardianDetails,
                                 relationship: normalizeGuardianRelationship(formData.guardianDetails?.relationship)
@@ -821,6 +881,13 @@ const SinglePageStudentRegistration = ({
                 category: getRandomElement(categories),
                 fathersName: fatherName,
                 mothersName: motherName,
+                nationality: 'Indian',
+                maritalStatus: 'Unmarried',
+                hasDisability: false,
+                disabilityType: '',
+                disabilityPercentage: '',
+                isExServiceman: false,
+                exServicemanRelation: '',
             },
             contactDetails: {
                 email: (formData.contactDetails && formData.contactDetails.email) ? formData.contactDetails.email : email,
@@ -835,14 +902,18 @@ const SinglePageStudentRegistration = ({
                     pincode: getRandomPincode(),
                     country: 'India'
                 },
+                presentSameAsPermanent: true,
                 currentAddress: {
                     street: street,
                     city: city,
+                    district: 'Sundergarh',
                     state: state,
                     pincode: getRandomPincode(),
                     country: 'India'
                 },
             },
+            academicQualifications: formData.academicQualifications || [],
+            undertaking: formData.undertaking || {},
             courseDetails: {
                 selectedCollege: mockCollege,
                 selectedCourse: mockCourse,
@@ -948,14 +1019,20 @@ const SinglePageStudentRegistration = ({
                                 `/api/student-application/${appId}/save-draft`,
                                 {
                                     data: {
-                                        personalDetails: formData.personalDetails,
-                                        contactDetails: formData.contactDetails,
+                                        personalDetails: {
+                                            ...formData.personalDetails,
+                                            dateOfBirth: convertDDMMYYYYToISO(formData.personalDetails.dateOfBirth) || formData.personalDetails.dateOfBirth,
+                                        },
+                                        contactDetails: contactForSave(),
+                                        ...extrasForSave(),
                                         courseDetails: {
                                             selectedCollege: formData.courseDetails?.selectedCollege || '',
                                             selectedCourse: formData.courseDetails?.selectedCourse || '',
                                             stream: formData.courseDetails?.stream || '',
                                             campus: formData.courseDetails?.campus || '',
                                             session: formData.courseDetails?.session || '',
+                                            board: formData.courseDetails?.board || '',
+                                            admissionType: formData.courseDetails?.admissionType || 'paid',
                                             institutionName: colleges.find(c => c._id === formData.courseDetails?.selectedCollege)?.name || '',
                                             courseName: formData.courseDetails?.selectedCourse || ''
                                         },
@@ -1038,8 +1115,9 @@ const SinglePageStudentRegistration = ({
             if (!appId) {
                 const createRes = await api.post("/api/student-application/create", {
                     personalDetails: personalDetailsForSubmit,
-                    contactDetails: formData.contactDetails,
+                    contactDetails: contactForSave(),
                     courseDetails: formData.courseDetails,
+                    ...extrasForSave(),
                     guardianDetails: {
                         ...formData.guardianDetails,
                         relationship: normalizeGuardianRelationship(formData.guardianDetails?.relationship)
@@ -1066,16 +1144,18 @@ const SinglePageStudentRegistration = ({
                     data: {
                         personalDetails: personalDetailsForSubmit,
                         contactDetails: {
-                            ...formData.contactDetails,
+                            ...contactForSave(),
                             primaryPhone: sanitizePhone(formData.contactDetails?.primaryPhone),
                             whatsappNumber: sanitizePhone(formData.contactDetails?.whatsappNumber)
                         },
+                        ...extrasForSave(),
                         courseDetails: {
                             selectedCollege: formData.courseDetails?.selectedCollege || '',
                             selectedCourse: formData.courseDetails?.selectedCourse || '',
                             stream: formData.courseDetails?.stream || '',
                             campus: formData.courseDetails?.campus || '',
                             session: formData.courseDetails?.session || '',
+                            board: formData.courseDetails?.board || '',
                             institutionName: colleges.find(c => c._id === formData.courseDetails?.selectedCollege)?.name || '',
                             courseName: formData.courseDetails?.selectedCourse || '',
                             admissionType: formData.courseDetails?.admissionType || 'paid'
@@ -1159,7 +1239,7 @@ const SinglePageStudentRegistration = ({
                 >
                     <div className="border-b border-gray-200 dark:border-gray-700 pb-4">
                         <h3 className="text-xl font-semibold text-gray-900 dark:text-white flex items-center">
-                            <span className="bg-[#D0E9FB] dark:bg-[#122048] text-[#0E1A3D] dark:text-[#C084FC] rounded-full w-8 h-8 flex items-center justify-center text-sm font-bold mr-3">7</span>
+                            <span className="bg-[#D0E9FB] dark:bg-[#122048] text-[#0E1A3D] dark:text-[#C084FC] rounded-full w-8 h-8 flex items-center justify-center text-sm font-bold mr-3">9</span>
                             Generate PDF
                         </h3>
                         <p className="text-gray-600 dark:text-gray-300 mt-1">Generate your application PDF before submitting</p>
@@ -1701,8 +1781,149 @@ const SinglePageStudentRegistration = ({
                             <p className="text-red-500 text-sm mt-1">{errors["personalDetails.apaarId"]}</p>
                         )}
                     </div>
+
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                            Nationality *
+                        </label>
+                        <select
+                            value={['Indian', ''].includes(formData.personalDetails.nationality || '') ? (formData.personalDetails.nationality || '') : 'Other'}
+                            onChange={(e) => setPersonal({ nationality: e.target.value === 'Other' ? ' ' : e.target.value })}
+                            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent"
+                        >
+                            <option value="Indian">Indian</option>
+                            <option value="Other">Other</option>
+                        </select>
+                        {!['Indian', ''].includes(formData.personalDetails.nationality || '') && (
+                            <input
+                                type="text"
+                                value={(formData.personalDetails.nationality || '').trim()}
+                                onChange={(e) => setPersonal({ nationality: e.target.value.toUpperCase() || ' ' })}
+                                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent mt-2"
+                                placeholder="Enter nationality"
+                            />
+                        )}
+                        {errors["personalDetails.nationality"] && (
+                            <p className="text-red-500 text-sm mt-1">{errors["personalDetails.nationality"]}</p>
+                        )}
+                    </div>
+
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                            Marital Status *
+                        </label>
+                        <select
+                            value={formData.personalDetails.maritalStatus || ''}
+                            onChange={(e) => setPersonal({ maritalStatus: e.target.value })}
+                            className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent"
+                        >
+                            <option value="">Select</option>
+                            <option value="Unmarried">Unmarried</option>
+                            <option value="Married">Married</option>
+                        </select>
+                        {errors["personalDetails.maritalStatus"] && (
+                            <p className="text-red-500 text-sm mt-1">{errors["personalDetails.maritalStatus"]}</p>
+                        )}
+                    </div>
+
+                    {/* Disability: the certificate upload appears in Document Upload when Yes */}
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                            Person with Disability? *
+                        </label>
+                        <div className="flex items-center gap-6 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg">
+                            {[[false, 'No'], [true, 'Yes']].map(([value, text]) => (
+                                <label key={text} className="flex items-center gap-2 cursor-pointer">
+                                    <input
+                                        type="radio"
+                                        name="hasDisability"
+                                        checked={!!formData.personalDetails.hasDisability === value}
+                                        onChange={() => setPersonal(value ? { hasDisability: true } : { hasDisability: false, disabilityType: '', disabilityPercentage: '' })}
+                                        className="w-4 h-4 text-[#0E1A3D] border-gray-300 focus:ring-[#0E1A3D]"
+                                    />
+                                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{text}</span>
+                                </label>
+                            ))}
+                        </div>
+                        {formData.personalDetails.hasDisability && (
+                            <p className="text-xs text-gray-500 dark:text-gray-300 mt-1">Upload the disability certificate (UDID card) in Document Upload below.</p>
+                        )}
+                    </div>
+                    {formData.personalDetails.hasDisability && (
+                        <div className="grid grid-cols-2 gap-3">
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Type of Disability *</label>
+                                <select
+                                    value={formData.personalDetails.disabilityType || ''}
+                                    onChange={(e) => setPersonal({ disabilityType: e.target.value })}
+                                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent"
+                                >
+                                    <option value="">Select</option>
+                                    {['Locomotor', 'Visual', 'Hearing', 'Speech and Language', 'Intellectual / Learning', 'Multiple', 'Other'].map((t) => (
+                                        <option key={t} value={t}>{t}</option>
+                                    ))}
+                                </select>
+                                {errors["personalDetails.disabilityType"] && (
+                                    <p className="text-red-500 text-sm mt-1">{errors["personalDetails.disabilityType"]}</p>
+                                )}
+                            </div>
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Disability %</label>
+                                <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={formData.personalDetails.disabilityPercentage ?? ''}
+                                    onChange={(e) => setPersonal({ disabilityPercentage: e.target.value.replace(/\D/g, '').slice(0, 3) })}
+                                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent"
+                                    placeholder="e.g. 40"
+                                />
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Ex-serviceman: the certificate upload appears in Document Upload when Yes */}
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                            Ex-Serviceman (or ward of one)? *
+                        </label>
+                        <div className="flex items-center gap-6 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg">
+                            {[[false, 'No'], [true, 'Yes']].map(([value, text]) => (
+                                <label key={text} className="flex items-center gap-2 cursor-pointer">
+                                    <input
+                                        type="radio"
+                                        name="isExServiceman"
+                                        checked={!!formData.personalDetails.isExServiceman === value}
+                                        onChange={() => setPersonal(value ? { isExServiceman: true } : { isExServiceman: false, exServicemanRelation: '' })}
+                                        className="w-4 h-4 text-[#0E1A3D] border-gray-300 focus:ring-[#0E1A3D]"
+                                    />
+                                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{text}</span>
+                                </label>
+                            ))}
+                        </div>
+                        {formData.personalDetails.isExServiceman && (
+                            <p className="text-xs text-gray-500 dark:text-gray-300 mt-1">Upload the discharge certificate, PPO or ex-serviceman ID card (for a ward: the Zilla Sainik Board dependent certificate) in Document Upload below.</p>
+                        )}
+                    </div>
+                    {formData.personalDetails.isExServiceman && (
+                        <div>
+                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Who is the ex-serviceman? *</label>
+                            <select
+                                value={formData.personalDetails.exServicemanRelation || ''}
+                                onChange={(e) => setPersonal({ exServicemanRelation: e.target.value })}
+                                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent"
+                            >
+                                <option value="">Select</option>
+                                <option value="Self">The applicant</option>
+                                <option value="Ward / Dependent">Parent / spouse (applicant is a ward or dependent)</option>
+                            </select>
+                            {errors["personalDetails.exServicemanRelation"] && (
+                                <p className="text-red-500 text-sm mt-1">{errors["personalDetails.exServicemanRelation"]}</p>
+                            )}
+                        </div>
+                    )}
                 </div>
             </motion.div>
+
 
             {/* Contact Details Section */}
             <motion.div
@@ -1857,6 +2078,7 @@ const SinglePageStudentRegistration = ({
                         </div>
                     )}
 
+                    <h4 className="md:col-span-2 pt-2 text-base font-semibold text-gray-900 dark:text-white">Permanent Address</h4>
                     <div className="md:col-span-2">
                         <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
                             Street Address *
@@ -2013,6 +2235,93 @@ const SinglePageStudentRegistration = ({
                             </p>
                         )}
                     </div>
+
+                    <div className="md:col-span-2 pt-2 flex flex-wrap items-center justify-between gap-3">
+                        <h4 className="text-base font-semibold text-gray-900 dark:text-white">Present Address</h4>
+                        <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                checked={!!formData.contactDetails.presentSameAsPermanent}
+                                onChange={(e) => setFormData((prev) => ({ ...prev, contactDetails: { ...prev.contactDetails, presentSameAsPermanent: e.target.checked } }))}
+                                className="w-4 h-4"
+                            />
+                            Same as permanent address
+                        </label>
+                    </div>
+                    {!formData.contactDetails.presentSameAsPermanent && (
+                        <>
+                            <div className="md:col-span-2">
+                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Street Address *</label>
+                                <input
+                                    type="text"
+                                    value={formData.contactDetails.currentAddress?.street || ''}
+                                    onChange={(e) => setPresent({ street: e.target.value.toUpperCase() })}
+                                    style={{ textTransform: 'uppercase' }}
+                                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent"
+                                    placeholder="Enter street address"
+                                />
+                                {errors["contactDetails.currentAddress.street"] && (
+                                    <p className="text-red-500 text-sm mt-1">{errors["contactDetails.currentAddress.street"]}</p>
+                                )}
+                            </div>
+                            <div className="">
+                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">City *</label>
+                                <input
+                                    type="text"
+                                    value={formData.contactDetails.currentAddress?.city || ''}
+                                    onChange={(e) => setPresent({ city: e.target.value.toUpperCase() })}
+                                    style={{ textTransform: 'uppercase' }}
+                                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent"
+                                    placeholder="Enter city"
+                                />
+                                {errors["contactDetails.currentAddress.city"] && (
+                                    <p className="text-red-500 text-sm mt-1">{errors["contactDetails.currentAddress.city"]}</p>
+                                )}
+                            </div>
+                            <div className="">
+                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">District *</label>
+                                <input
+                                    type="text"
+                                    value={formData.contactDetails.currentAddress?.district || ''}
+                                    onChange={(e) => setPresent({ district: e.target.value.toUpperCase() })}
+                                    style={{ textTransform: 'uppercase' }}
+                                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent"
+                                    placeholder="Enter district"
+                                />
+                                {errors["contactDetails.currentAddress.district"] && (
+                                    <p className="text-red-500 text-sm mt-1">{errors["contactDetails.currentAddress.district"]}</p>
+                                )}
+                            </div>
+                            <div className="">
+                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">State *</label>
+                                <input
+                                    type="text"
+                                    value={formData.contactDetails.currentAddress?.state || ''}
+                                    onChange={(e) => setPresent({ state: e.target.value.toUpperCase() })}
+                                    style={{ textTransform: 'uppercase' }}
+                                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent"
+                                    placeholder="Enter state"
+                                />
+                                {errors["contactDetails.currentAddress.state"] && (
+                                    <p className="text-red-500 text-sm mt-1">{errors["contactDetails.currentAddress.state"]}</p>
+                                )}
+                            </div>
+                            <div>
+                                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Pincode *</label>
+                                <input
+                                    type="text"
+                                    value={formData.contactDetails.currentAddress?.pincode || ''}
+                                    onChange={(e) => setPresent({ pincode: e.target.value.replace(/\D/g, '').slice(0, 6) })}
+                                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent"
+                                    placeholder="Enter 6-digit pincode"
+                                    maxLength="6"
+                                />
+                                {errors["contactDetails.currentAddress.pincode"] && (
+                                    <p className="text-red-500 text-sm mt-1">{errors["contactDetails.currentAddress.pincode"]}</p>
+                                )}
+                            </div>
+                        </>
+                    )}
                 </div>
             </motion.div>
 
@@ -2211,6 +2520,27 @@ const SinglePageStudentRegistration = ({
                         </select>
                     </div>
                 )}
+
+                {/* Board / university of the course being applied for */}
+                <div>
+                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                        Board / University of this course *
+                    </label>
+                    <input
+                        type="text"
+                        list="current-course-boards"
+                        value={formData.courseDetails.board || ''}
+                        onChange={(e) => setFormData((prev) => ({ ...prev, courseDetails: { ...prev.courseDetails, board: e.target.value } }))}
+                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent dark:bg-gray-700 dark:text-white"
+                        placeholder="e.g. CHSE Odisha"
+                    />
+                    <datalist id="current-course-boards">
+                        {(catalog.boards || []).map((b) => <option key={b} value={b} />)}
+                    </datalist>
+                    {errors["courseDetails.board"] && (
+                        <p className="text-red-500 text-sm mt-1">{errors["courseDetails.board"]}</p>
+                    )}
+                </div>
 
                 {/* Course Fee Display */}
                 {formData.courseDetails.selectedCourse && getSelectedCourseFee() !== null && (
@@ -2503,6 +2833,24 @@ const SinglePageStudentRegistration = ({
                 </div>
             </motion.div>
 
+            {/* Previous Qualifications (page 3 of the PDF) */}
+            <motion.div
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.35 }}
+            >
+                <AcademicQualificationsSection
+                    number={5}
+                    qualifications={formData.academicQualifications || []}
+                    onChange={(academicQualifications) => setFormData((prev) => ({ ...prev, academicQualifications }))}
+                    catalog={catalog}
+                    admissionLevel={admissionLevel}
+                    courseChosen={!!getSelectedCourseData()}
+                    errors={errors}
+                    disabled={isLocked}
+                />
+            </motion.div>
+
             {/* Document Upload Section */}
             <motion.div
                 initial={{ opacity: 0, y: 20 }}
@@ -2512,7 +2860,7 @@ const SinglePageStudentRegistration = ({
             >
                 <div className="border-b border-gray-200 dark:border-gray-700 pb-4">
                     <h3 className="text-xl font-semibold text-gray-900 dark:text-white flex items-center">
-                        <span className="bg-[#D0E9FB] dark:bg-[#122048] text-[#0E1A3D] dark:text-[#C084FC] rounded-full w-8 h-8 flex items-center justify-center text-sm font-bold mr-3">5</span>
+                        <span className="bg-[#D0E9FB] dark:bg-[#122048] text-[#0E1A3D] dark:text-[#C084FC] rounded-full w-8 h-8 flex items-center justify-center text-sm font-bold mr-3">6</span>
                         Document Upload
                     </h3>
                     <p className="text-gray-600 dark:text-gray-300 mt-1">Upload required documents</p>
@@ -2540,8 +2888,38 @@ const SinglePageStudentRegistration = ({
                         isRequired={true}
                         admissionType={formData.courseDetails.admissionType || 'paid'}
                         category={formData.personalDetails.category || 'General'}
+                        admissionLevel={admissionLevel}
+                        hasDisability={!!formData.personalDetails.hasDisability}
+                        isExServiceman={!!formData.personalDetails.isExServiceman}
                     />
                 </div>
+            </motion.div>
+
+            {/* Photo & Undertaking (page 2 of the PDF) */}
+            <motion.div
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: 0.45 }}
+            >
+                <UndertakingSection
+                    number={7}
+                    undertaking={formData.undertaking || {}}
+                    onChange={updateUndertaking}
+                    userRole={userRole}
+                    referralMode={referralMode}
+                    agentName={userRole === 'agent' ? (user?.fullName || '') : (formData.undertaking?.agentName || '')}
+                    studentInfo={{
+                        studentName: formData.personalDetails.fullName,
+                        fathersName: formData.personalDetails.fathersName,
+                        gender: formData.personalDetails.gender,
+                        courseName: formData.courseDetails.selectedCourse,
+                        institutionName: colleges.find(c => c._id === formData.courseDetails.selectedCollege)?.name,
+                        session: formData.courseDetails.session || (getSessionOptions().length === 1 ? getSessionOptions()[0] : ''),
+                    }}
+                    errors={errors}
+                    disabled={isLocked}
+                    promptForPhoto={userRole === 'student' && !referralMode && formReady && !isLocked}
+                />
             </motion.div>
 
             {/* Terms and Conditions Section */}
@@ -2553,7 +2931,7 @@ const SinglePageStudentRegistration = ({
             >
                 <div className="border-b border-gray-200 dark:border-gray-700 pb-4">
                     <h3 className="text-xl font-semibold text-gray-900 dark:text-white flex items-center">
-                        <span className="bg-[#D0E9FB] dark:bg-[#122048] text-[#0E1A3D] dark:text-[#C084FC] rounded-full w-8 h-8 flex items-center justify-center text-sm font-bold mr-3">6</span>
+                        <span className="bg-[#D0E9FB] dark:bg-[#122048] text-[#0E1A3D] dark:text-[#C084FC] rounded-full w-8 h-8 flex items-center justify-center text-sm font-bold mr-3">8</span>
                         Terms and Conditions
                     </h3>
                     <p className="text-gray-600 dark:text-gray-300 mt-1">Review and accept terms</p>

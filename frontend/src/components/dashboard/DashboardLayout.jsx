@@ -419,7 +419,7 @@ const DashboardLayout = ({ children, title, sidebarItems, activeItem, onItemClic
                     </main>
                 </div>
             </div>
-            {(user?.role === 'staff' || user?.role === 'agent') && (
+            {user?.role === 'staff' && (
                 <Suspense fallback={null}>
                     <AttendanceReminder user={user} />
                 </Suspense>

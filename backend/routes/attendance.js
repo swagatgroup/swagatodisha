@@ -6,7 +6,6 @@ const CloudinaryService = require('../utils/cloudinary');
 const { protect, authorize, requirePower } = require('../middleware/auth');
 const Attendance = require('../models/Attendance');
 const Admin = require('../models/Admin');
-const User = require('../models/User');
 const { loadWithDescriptor, matchFace } = require('../utils/face');
 
 const router = express.Router();
@@ -20,29 +19,34 @@ const istDate = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone:
 const DATE_RX = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RX = /^\d{4}-\d{2}$/;
 
-// Staff (Admin collection) and agents (User collection) both mark attendance
-const ATTENDEE_ROLES = ['staff', 'agent'];
+// Only staff mark attendance (agents don't). Older agent records stay in the database.
+const ATTENDEE_ROLES = ['staff'];
 const modelFor = (user) => (user.role === 'agent' ? 'User' : 'Admin');
 
 // Everyone who should mark attendance, as { id, name, role, ... }
 const loadAttendees = async () => {
-    const [staff, agents] = await Promise.all([
-        Admin.find({ role: 'staff', isActive: { $ne: false } })
-            .select('firstName lastName email employeeId isFaceRegistered').sort({ firstName: 1 }).lean(),
-        User.find({ role: 'agent', isActive: { $ne: false } })
-            .select('fullName email isFaceRegistered').sort({ fullName: 1 }).lean()
-    ]);
-    return [
-        ...staff.map((s) => ({
-            id: String(s._id), role: 'staff', name: `${s.firstName || ''} ${s.lastName || ''}`.trim() || s.email,
-            email: s.email, employeeId: s.employeeId || '', isFaceRegistered: !!s.isFaceRegistered
-        })),
-        ...agents.map((a) => ({
-            id: String(a._id), role: 'agent', name: a.fullName || a.email,
-            email: a.email, employeeId: '', isFaceRegistered: !!a.isFaceRegistered
-        }))
-    ];
+    const staff = await Admin.find({ role: 'staff', isActive: { $ne: false } })
+        .select('firstName lastName email employeeId isFaceRegistered').sort({ firstName: 1 }).lean();
+    return staff.map((s) => ({
+        id: String(s._id), role: 'staff', name: `${s.firstName || ''} ${s.lastName || ''}`.trim() || s.email,
+        email: s.email, employeeId: s.employeeId || '', isFaceRegistered: !!s.isFaceRegistered
+    }));
 };
+
+// Location sent with check-in/out: { lat, lng, accuracy } or null when missing or invalid
+const parseLocation = (body = {}) => {
+    const lat = Number(body.lat);
+    const lng = Number(body.lng);
+    if (body.lat === undefined || body.lng === undefined || body.lat === '' || body.lng === '') return null;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+    const accuracy = Number(body.accuracy);
+    return {
+        lat: Math.round(lat * 1e6) / 1e6,
+        lng: Math.round(lng * 1e6) / 1e6,
+        accuracy: Number.isFinite(accuracy) && accuracy >= 0 ? Math.round(accuracy) : undefined
+    };
+};
+const LOCATION_REQUIRED = 'Turn on location and allow this site to use it. Attendance needs your location.';
 
 const upload = multer({
     storage: multer.memoryStorage(),
@@ -108,6 +112,8 @@ router.post('/check-in', authorize(...ATTENDEE_ROLES), withFile(async (req, res)
     if (await Attendance.exists({ user: req.user._id, date })) {
         return res.status(409).json({ success: false, message: 'You have already checked in today' });
     }
+    const location = parseLocation(req.body);
+    if (!location) return res.status(422).json({ success: false, message: LOCATION_REQUIRED });
     const check = await verifyLiveFace(req);
     if (check.error) return res.status(check.status).json({ success: false, message: check.error });
 
@@ -115,7 +121,7 @@ router.post('/check-in', authorize(...ATTENDEE_ROLES), withFile(async (req, res)
     try {
         const record = await Attendance.create({
             user: req.user._id, userModel: modelFor(req.user), date,
-            checkInTime: new Date(), checkInSelfieUrl: selfie, matchDistance: check.distance, status: 'Present'
+            checkInTime: new Date(), checkInSelfieUrl: selfie, checkInLocation: location, matchDistance: check.distance, status: 'Present'
         });
         res.json({ success: true, message: 'Checked in', data: record });
     } catch (err) {
@@ -129,6 +135,8 @@ router.post('/check-out', authorize(...ATTENDEE_ROLES), withFile(async (req, res
     const record = await Attendance.findOne({ user: req.user._id, date: istDate() });
     if (!record || !record.checkInTime) return res.status(400).json({ success: false, message: 'Please check in first' });
     if (record.checkOutTime) return res.status(409).json({ success: false, message: 'You have already checked out today' });
+    const location = parseLocation(req.body);
+    if (!location) return res.status(422).json({ success: false, message: LOCATION_REQUIRED });
 
     const check = await verifyLiveFace(req);
     if (check.error) return res.status(check.status).json({ success: false, message: check.error });
@@ -136,6 +144,7 @@ router.post('/check-out', authorize(...ATTENDEE_ROLES), withFile(async (req, res
     record.checkOutTime = new Date();
     record.checkOutSelfieUrl = await saveSelfie(req.file, req.user._id, 'out');
     record.checkOutMatchDistance = check.distance;
+    record.checkOutLocation = location;
     const hours = (record.checkOutTime - record.checkInTime) / 3600000;
     if (!record.isManual) record.status = hours < HALF_DAY_HOURS ? 'Half-Day' : 'Present';
     await record.save();
@@ -166,7 +175,7 @@ router.get('/admin-report', requirePower('attendance_admin'), safe(async (req, r
 }));
 
 // @route GET /api/attendance/monthly-summary?month=YYYY-MM
-// Per person: days present, half-days, absent and days with no attendance in the month
+// Per staff member: days present, half-days, absent and days with no attendance in the month
 // (up to today for the current month). Days run midnight to midnight, India time.
 router.get('/monthly-summary', requirePower('attendance_admin'), safe(async (req, res) => {
     const today = istDate();
@@ -202,16 +211,15 @@ router.get('/monthly-summary', requirePower('attendance_admin'), safe(async (req
 router.post('/manual-override', requirePower('attendance_admin'), async (req, res) => {
     try {
         const { userId, date, status, checkInTime, checkOutTime, note = '' } = req.body || {};
-        if (!mongoose.Types.ObjectId.isValid(userId)) return res.status(400).json({ success: false, message: 'Choose a staff member or agent' });
+        if (!mongoose.Types.ObjectId.isValid(userId)) return res.status(400).json({ success: false, message: 'Choose a staff member' });
         if (!DATE_RX.test(date || '')) return res.status(400).json({ success: false, message: 'Choose a date' });
         if (!['Present', 'Half-Day', 'Absent'].includes(status)) return res.status(400).json({ success: false, message: 'Choose a status' });
         if (req.user.role !== 'super_admin' && String(userId) === String(req.user._id)) {
             return res.status(403).json({ success: false, message: 'You cannot change your own attendance' });
         }
-        let userModel = 'Admin';
+        const userModel = 'Admin';
         if (!(await Admin.exists({ _id: userId, role: 'staff' }))) {
-            if (!(await User.exists({ _id: userId, role: 'agent' }))) return res.status(404).json({ success: false, message: 'Staff member or agent not found' });
-            userModel = 'User';
+            return res.status(404).json({ success: false, message: 'Staff member not found' });
         }
 
         const toDate = (v) => { const d = v ? new Date(v) : null; return d && !Number.isNaN(d.getTime()) ? d : undefined; };

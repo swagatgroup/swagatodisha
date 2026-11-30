@@ -125,7 +125,18 @@ const studentApplicationSchema = new mongoose.Schema({
             type: String,
             default: 'Indian',
             trim: true
-        }
+        },
+        maritalStatus: {
+            type: String,
+            enum: ['Unmarried', 'Married', null, '']
+        },
+        // Disability: certificate (UDID card / disability certificate) is uploaded as disability_certificate
+        hasDisability: { type: Boolean, default: false },
+        disabilityType: { type: String, trim: true },
+        disabilityPercentage: { type: Number, min: 0, max: 100 },
+        // Ex-serviceman, or ward/dependent of one: certificate uploaded as ex_serviceman_certificate
+        isExServiceman: { type: Boolean, default: false },
+        exServicemanRelation: { type: String, enum: ['Self', 'Ward / Dependent', null, ''] }
     },
 
     // Contact Details
@@ -170,6 +181,8 @@ const studentApplicationSchema = new mongoose.Schema({
             },
             country: { type: String, default: 'India' }
         },
+        // Present address; same as permanent when this is true
+        presentSameAsPermanent: { type: Boolean, default: false },
         currentAddress: {
             street: String,
             city: String,
@@ -216,7 +229,49 @@ const studentApplicationSchema = new mongoose.Schema({
         category: { type: String, enum: ['BOARD', 'UNIVERSITY'] },
         session: String,      // BOARD only, one of the course's sessions
         semesters: Number,    // UNIVERSITY only
-        durationYears: Number
+        durationYears: Number,
+        // Board / university of the course being applied for (e.g. CHSE Odisha)
+        board: { type: String, trim: true }
+    },
+
+    // Previous qualifications with subject-wise marks (page 3 of the application PDF)
+    academicQualifications: {
+        type: [{
+            level: { type: String, enum: require('../config/qualifications').QUALIFICATION_LEVELS, required: true },
+            className: { type: String, trim: true }, // e.g. Class 8 (before 10th) or Ph.D. (after Master's)
+            stream: { type: String, trim: true },
+            board: { type: String, trim: true },
+            institution: { type: String, trim: true },
+            rollNumber: { type: String, trim: true },
+            yearOfPassing: { type: Number, min: 1950, max: 2100 },
+            subjects: [{
+                _id: false,
+                name: { type: String, trim: true, required: true },
+                type: { type: String, enum: ['COMPULSORY', 'OPTIONAL'], default: 'COMPULSORY' },
+                fullMarks: { type: Number, min: 0 },
+                marksObtained: { type: Number, min: 0 }
+            }],
+            totalFullMarks: { type: Number, min: 0 },
+            totalMarksObtained: { type: Number, min: 0 },
+            percentage: { type: Number, min: 0, max: 100 },
+            grade: { type: String, trim: true } // division / grade / CGPA as printed on the marksheet
+        }],
+        default: undefined
+    },
+
+    // Undertaking (page 2 of the PDF): the student's photo and signature, and the agent's when an
+    // agent filled the form. Photos are taken with the person's consent on the form.
+    undertaking: {
+        studentPhotoUrl: String,
+        studentPhotoAt: Date,
+        studentSignatureUrl: String,
+        studentAcceptedAt: Date,
+        agent: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        agentName: { type: String, trim: true },
+        agentPhotoUrl: String,
+        agentPhotoAt: Date,
+        agentSignatureUrl: String,
+        agentAcceptedAt: Date
     },
 
     // Guardian Details

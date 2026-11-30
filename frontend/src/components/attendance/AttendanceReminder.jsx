@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Modal from '../site/Modal';
 import api from '../../utils/api';
-import { fmtDate } from './StaffAttendanceTab';
+import { fmtDate, locateForAttendance } from './StaffAttendanceTab';
 
 const FaceCameraModal = lazy(() => import('../face/FaceCameraModal'));
 const FaceIdSetup = lazy(() => import('../face/FaceIdSetup'));
@@ -21,7 +21,7 @@ const readSnooze = (userId) => {
     } catch { return 0; }
 };
 
-// Staff and agents: asks for today's attendance when they open the dashboard,
+// Staff: asks for today's attendance when they open the dashboard,
 // and again every 30 minutes until it is marked. Once marked, it stays quiet until midnight.
 const AttendanceReminder = ({ user }) => {
     const userId = user?._id || user?.id;
@@ -29,6 +29,8 @@ const AttendanceReminder = ({ user }) => {
     const [registered, setRegistered] = useState(true);
     const [camera, setCamera] = useState(false);
     const [faceSetup, setFaceSetup] = useState(false);
+    const [locating, setLocating] = useState(false);
+    const locationRef = useRef(null);
     const markedDay = useRef(null); // the day we know attendance is marked
     const busy = useRef(false);
 
@@ -75,6 +77,10 @@ const AttendanceReminder = ({ user }) => {
     const capture = async ({ descriptor, blob }) => {
         const form = new FormData();
         form.append('descriptor', JSON.stringify(descriptor));
+        const loc = locationRef.current || {};
+        form.append('lat', loc.lat ?? '');
+        form.append('lng', loc.lng ?? '');
+        form.append('accuracy', loc.accuracy ?? '');
         if (blob) form.append('selfie', blob, 'selfie.jpg');
         try {
             const res = await api.post('/api/attendance/check-in', form, { timeout: 60000 });
@@ -93,7 +99,7 @@ const AttendanceReminder = ({ user }) => {
         <>
             <Modal open={open && !camera && !faceSetup} onClose={snooze} closeLabel="Remind me later" title="Mark today's attendance" size="sm">
                 <p className="text-sm text-gray-700 dark:text-gray-200">
-                    Good to see you! You haven't marked your attendance for <b>{fmtDate(istDate())}</b> yet. It takes a few seconds with Face ID.
+                    Good to see you! You haven't marked your attendance for <b>{fmtDate(istDate())}</b> yet. It takes a few seconds with Face ID. Keep your location turned on.
                 </p>
                 {!registered && (
                     <p className="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">
@@ -101,9 +107,17 @@ const AttendanceReminder = ({ user }) => {
                     </p>
                 )}
                 <div className="mt-5 flex flex-col gap-2 sm:flex-row-reverse">
-                    <button type="button" onClick={() => (registered ? setCamera(true) : setFaceSetup(true))}
-                        className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#0E1A3D] px-6 text-sm font-semibold text-white hover:bg-[#0A1430]">
-                        {registered ? 'Mark attendance now' : 'Register Face ID'}
+                    <button type="button" disabled={locating} onClick={async () => {
+                        if (!registered) { setFaceSetup(true); return; }
+                        setLocating(true);
+                        const loc = await locateForAttendance();
+                        setLocating(false);
+                        if (!loc) return;
+                        locationRef.current = loc;
+                        setCamera(true);
+                    }}
+                        className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#0E1A3D] px-6 text-sm font-semibold text-white hover:bg-[#0A1430] disabled:opacity-60">
+                        {!registered ? 'Register Face ID' : locating ? 'Finding your location…' : 'Mark attendance now'}
                     </button>
                     <button type="button" onClick={snooze}
                         className="inline-flex min-h-11 items-center justify-center rounded-full border border-gray-300 px-6 text-sm font-semibold text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:hover:bg-white/5">

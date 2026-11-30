@@ -6,6 +6,7 @@ import SimpleNotificationManagement from './SimpleNotificationManagement';
 import SimpleQuickAccessManagement from './SimpleQuickAccessManagement';
 import InstituteCourseManagement from './InstituteCourseManagement';
 import WebsiteContentManagement from './WebsiteContentManagement';
+import QualificationCatalogManagement from './QualificationCatalogManagement';
 
 const WebsiteManagement = () => {
     const [activeTab, setActiveTab] = useState('sliders');
@@ -16,6 +17,7 @@ const WebsiteManagement = () => {
         { id: 'quick-access', name: 'Quick Access Documents', icon: 'fa-solid fa-file-lines' },
         { id: 'notifications', name: 'Notifications', icon: 'fa-solid fa-bell' },
         { id: 'institutes-courses', name: 'Institutes & Courses', icon: 'fa-solid fa-building-columns' },
+        { id: 'academic-subjects', name: 'Academic Subjects', icon: 'fa-solid fa-book-open' },
         { id: 'website-content', name: 'Website Content', icon: 'fa-solid fa-globe' }
     ];
 
@@ -54,6 +56,7 @@ const WebsiteManagement = () => {
                     {activeTab === 'quick-access' && <div data-no-uppercase><SimpleQuickAccessManagement /></div>}
                     {activeTab === 'notifications' && <div data-no-uppercase><SimpleNotificationManagement /></div>}
                     {activeTab === 'institutes-courses' && <InstituteCourseManagement />}
+                    {activeTab === 'academic-subjects' && <QualificationCatalogManagement />}
                     {activeTab === 'website-content' && <div data-no-uppercase><WebsiteContentManagement /></div>}
                 </div>
             </div>

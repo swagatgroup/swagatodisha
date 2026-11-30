@@ -993,6 +993,7 @@ app.use('/api/chat', apiRateLimit, require('./routes/chat'));
 app.use('/api/face/verify-login', authRateLimit);
 app.use('/api/face', apiRateLimit, require('./routes/face'));
 app.use('/api/attendance', apiRateLimit, require('./routes/attendance'));
+app.use('/api/qualification-catalog', apiRateLimit, require('./routes/qualificationCatalog'));
 
 // Performance monitoring routes
 app.get('/api/health', async (req, res) => {

@@ -38,6 +38,12 @@ const collegeCourseSchema = new mongoose.Schema({
         type: Number,
         min: 1
     },
+    // Level the student takes admission into; decides which previous qualifications the form asks for.
+    // Missing on older courses = Class 10 is the only required qualification.
+    admissionLevel: {
+        type: String,
+        enum: require('../config/qualifications').ADMISSION_LEVELS
+    },
     // Course length; the session rollover marks students COMPLETED after their final year
     durationYears: {
         type: Number,

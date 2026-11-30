@@ -5,6 +5,7 @@ import CourseCategoryDetails from './CourseCategoryDetails';
 import { canEditApplication, normalizeApplicationStatus, getApplicationStatusLabel } from '../../utils/applicationStatuses';
 import { useAuth } from '../../contexts/AuthContext';
 import { hasPower } from '../../utils/seniorPowers';
+import { QUALIFICATION_LABELS, levelOrder, qualificationTotals } from '../../utils/qualifications';
 
 // One "View Application" used by all four dashboards. Content and layout are identical for every
 // role; roles differ only through `role` and the optional action slots that staff/super admin pass:
@@ -214,6 +215,12 @@ const ApplicationDetailsModal = ({
                                 <Field label="OTR Number" value={app.personalDetails?.otrNumber || app.otrNumber || 'Not Available'} />
                                 <Field label="APAAR ID" value={app.personalDetails?.apaarId || app.apaarId || 'Not Available'} />
                                 <Field label="Category" value={app.personalDetails?.category || app.personalDetails?.status || app.category} />
+                                <Field label="Nationality" value={app.personalDetails?.nationality} />
+                                <Field label="Marital Status" value={app.personalDetails?.maritalStatus} />
+                                <Field label="Person with Disability" value={app.personalDetails?.hasDisability
+                                    ? ['Yes', app.personalDetails?.disabilityType, app.personalDetails?.disabilityPercentage ? `${app.personalDetails.disabilityPercentage}%` : ''].filter(Boolean).join(' · ')
+                                    : 'No'} />
+                                <Field label="Ex-Serviceman" value={app.personalDetails?.isExServiceman ? `Yes${app.personalDetails?.exServicemanRelation ? ` (${app.personalDetails.exServicemanRelation})` : ''}` : 'No'} />
                                 {(app.personalDetails?.pmKisanNumber || app.personalDetails?.cmKisanNumber) && (
                                     <>
                                         <Field label="PM Kisan Number" value={app.personalDetails?.pmKisanNumber} />
@@ -241,8 +248,10 @@ const ApplicationDetailsModal = ({
                                             fallback={{ street: contact.address, city: contact.city, state: contact.state, pincode: contact.pincode, district: contact.district }}
                                         />
                                     )}
-                                    {contact.currentAddress?.street && (
-                                        <AddressBlock title="Current Address" address={contact.currentAddress} />
+                                    {contact.presentSameAsPermanent ? (
+                                        <p className="text-sm text-gray-700 dark:text-gray-300"><span className="font-medium">Present Address:</span> same as permanent address</p>
+                                    ) : contact.currentAddress?.street && (
+                                        <AddressBlock title="Present Address" address={contact.currentAddress} fallback={{ district: contact.currentAddress.district }} />
                                     )}
                                 </div>
                             </Section>
@@ -263,6 +272,7 @@ const ApplicationDetailsModal = ({
                                 <Field label="Course Name" value={app.courseDetails?.selectedCourse || app.course} />
                                 <Field label="Stream" value={app.courseDetails?.stream} />
                                 <Field label="Campus" value={campusName} />
+                                <Field label="Board / University of this course" value={app.courseDetails?.board} />
                                 <CourseCategoryDetails details={app.courseDetails} />
                             </div>
                         </Section>
@@ -275,6 +285,66 @@ const ApplicationDetailsModal = ({
                                 <Field label="Guardian Email" value={app.guardianDetails?.guardianEmail} />
                             </div>
                         </Section>
+
+                        {/* Previous qualifications with subject-wise marks (page 3 of the PDF) */}
+                        {Array.isArray(app.academicQualifications) && app.academicQualifications.length > 0 && (
+                            <Section icon={ICONS.book} title="Previous Qualifications">
+                                <div className="space-y-4">
+                                    {[...app.academicQualifications].sort((a, b) => levelOrder(a.level) - levelOrder(b.level)).map((q, i) => {
+                                        const t = qualificationTotals(q);
+                                        return (
+                                            <div key={`${q.level}-${i}`} className="rounded-lg border border-gray-200 bg-white p-3 dark:border-gray-700 dark:bg-[#122048]">
+                                                <p className="font-semibold text-gray-900 dark:text-gray-100">
+                                                    {[QUALIFICATION_LABELS[q.level] || q.level, q.className, q.stream].filter(Boolean).join(' · ')}
+                                                </p>
+                                                <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
+                                                    Board / University: {q.board || 'N/A'} · School / College: {q.institution || 'N/A'} · Roll No.: {q.rollNumber || 'N/A'} · Year: {q.yearOfPassing || 'N/A'}
+                                                </p>
+                                                {(q.subjects || []).length > 0 && (
+                                                    <div className="mt-2 overflow-x-auto">
+                                                        <table className="min-w-full text-left text-sm">
+                                                            <thead className="text-xs uppercase text-gray-500 dark:text-gray-400">
+                                                                <tr><th className="py-1 pr-4">Subject</th><th className="py-1 pr-4">Type</th><th className="py-1 pr-4">Full marks</th><th className="py-1">Obtained</th></tr>
+                                                            </thead>
+                                                            <tbody className="divide-y divide-gray-100 dark:divide-gray-700 text-gray-800 dark:text-gray-100">
+                                                                {q.subjects.map((sub) => (
+                                                                    <tr key={sub.name}><td className="py-1 pr-4">{sub.name}</td><td className="py-1 pr-4">{sub.type === 'OPTIONAL' ? 'Optional' : 'Compulsory'}</td><td className="py-1 pr-4">{sub.fullMarks ?? '-'}</td><td className="py-1">{sub.marksObtained ?? '-'}</td></tr>
+                                                                ))}
+                                                            </tbody>
+                                                        </table>
+                                                    </div>
+                                                )}
+                                                <p className="mt-2 text-sm text-gray-800 dark:text-gray-100">
+                                                    Total: <b>{t.obtained ?? '-'}</b> / {t.full ?? '-'} · Percentage: <b>{t.percentage !== null && t.percentage !== undefined ? `${t.percentage}%` : 'N/A'}</b> · Division / Grade: {q.grade || 'N/A'}
+                                                </p>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </Section>
+                        )}
+
+                        {/* Photo & undertaking (page 2 of the PDF) */}
+                        {app.undertaking && (app.undertaking.studentPhotoUrl || app.undertaking.studentSignatureUrl || app.undertaking.agentPhotoUrl || app.undertaking.agentSignatureUrl) && (
+                            <Section icon={ICONS.person} title="Photo & Undertaking">
+                                <div className="flex flex-wrap gap-6">
+                                    {[
+                                        ['studentPhotoUrl', "Student's photo", app.undertaking.studentPhotoAt],
+                                        ['studentSignatureUrl', "Student's signature", app.undertaking.studentAcceptedAt],
+                                        ['agentPhotoUrl', `Agent's photo${app.undertaking.agentName ? ` (${app.undertaking.agentName})` : ''}`, app.undertaking.agentPhotoAt],
+                                        ['agentSignatureUrl', "Agent's signature", app.undertaking.agentAcceptedAt],
+                                    ].filter(([key]) => app.undertaking[key]).map(([key, label, at]) => (
+                                        <figure key={key} className="text-xs text-gray-600 dark:text-gray-300">
+                                            <button type="button" onClick={() => setPreviewDoc({ url: app.undertaking[key], title: label, mimeType: 'image/jpeg' })}>
+                                                <img src={app.undertaking[key]} alt={`${label}, Swagat Odisha application ${app.applicationId}`} loading="lazy"
+                                                    className={`${key.includes('Signature') ? 'h-20 w-48 object-contain bg-white' : 'h-28 w-24 object-cover'} rounded border border-gray-200 dark:border-gray-700`} />
+                                            </button>
+                                            <figcaption className="mt-1">{label}{at ? ` · ${formatDate(at)}` : ''}</figcaption>
+                                        </figure>
+                                    ))}
+                                </div>
+                            </Section>
+                        )}
 
                         {/* Financial Information: read-only unless staff/super admin pass actions */}
                         <Section icon={ICONS.money} title="Financial Information" headerRight={financialHeaderActions}>

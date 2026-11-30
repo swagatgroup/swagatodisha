@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Swal from 'sweetalert2';
 import api from '../../utils/api';
+import { getCurrentLocation } from '../../utils/geo';
 
 const FaceCameraModal = lazy(() => import('../face/FaceCameraModal'));
 const FaceIdSetup = lazy(() => import('../face/FaceIdSetup'));
@@ -17,7 +18,17 @@ export const STATUS_STYLE = {
 
 const currentMonth = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()).slice(0, 7);
 
-// Staff and agents: mark attendance with Face ID, see today's status and the monthly log
+// Asks for the location first (required), then opens the camera. Returns the location or null.
+export const locateForAttendance = async () => {
+    try {
+        return await getCurrentLocation();
+    } catch (err) {
+        Swal.fire({ icon: 'warning', title: 'Location needed', text: err.message, confirmButtonColor: '#0E1A3D' });
+        return null;
+    }
+};
+
+// Staff: mark attendance with Face ID and location, see today's status and the monthly log
 const StaffAttendanceTab = () => {
     const [today, setToday] = useState(null);
     const [registered, setRegistered] = useState(true);
@@ -25,6 +36,17 @@ const StaffAttendanceTab = () => {
     const [logs, setLogs] = useState([]);
     const [camera, setCamera] = useState(null); // 'in' | 'out'
     const [faceSetup, setFaceSetup] = useState(false);
+    const [locating, setLocating] = useState(false);
+    const locationRef = useRef(null);
+
+    const startCamera = async (kind) => {
+        setLocating(true);
+        const loc = await locateForAttendance();
+        setLocating(false);
+        if (!loc) return;
+        locationRef.current = loc;
+        setCamera(kind);
+    };
 
     const loadToday = useCallback(async () => {
         try {
@@ -57,6 +79,10 @@ const StaffAttendanceTab = () => {
     const capture = async ({ descriptor, blob }) => {
         const form = new FormData();
         form.append('descriptor', JSON.stringify(descriptor));
+        const loc = locationRef.current || {};
+        form.append('lat', loc.lat ?? '');
+        form.append('lng', loc.lng ?? '');
+        form.append('accuracy', loc.accuracy ?? '');
         if (blob) form.append('selfie', blob, 'selfie.jpg');
         try {
             const res = await api.post(`/api/attendance/check-${camera}`, form, { timeout: 60000 });
@@ -106,17 +132,17 @@ const StaffAttendanceTab = () => {
                         </div>
                     )}
                     {today !== null && registered && !checkedIn && (
-                        <button type="button" onClick={() => setCamera('in')} className="inline-flex min-h-11 w-full items-center justify-center rounded-full bg-[#0E1A3D] px-6 text-sm font-semibold text-white hover:bg-[#0A1430] sm:w-auto">
-                            Check in with Face ID
+                        <button type="button" disabled={locating} onClick={() => startCamera('in')} className="inline-flex min-h-11 w-full items-center justify-center rounded-full bg-[#0E1A3D] px-6 text-sm font-semibold text-white hover:bg-[#0A1430] disabled:opacity-60 sm:w-auto">
+                            {locating ? 'Finding your location…' : 'Check in with Face ID'}
                         </button>
                     )}
                     {today !== null && registered && checkedIn && !checkedOut && (
-                        <button type="button" onClick={() => setCamera('out')} className="inline-flex min-h-11 w-full items-center justify-center rounded-full bg-[#0E1A3D] px-6 text-sm font-semibold text-white hover:bg-[#0A1430] sm:w-auto">
-                            Check out with Face ID
+                        <button type="button" disabled={locating} onClick={() => startCamera('out')} className="inline-flex min-h-11 w-full items-center justify-center rounded-full bg-[#0E1A3D] px-6 text-sm font-semibold text-white hover:bg-[#0A1430] disabled:opacity-60 sm:w-auto">
+                            {locating ? 'Finding your location…' : 'Check out with Face ID'}
                         </button>
                     )}
                     {checkedOut && <p className="text-sm text-green-700 dark:text-green-400">You're done for today. See you tomorrow!</p>}
-                    <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">A small photo is saved with each check-in and check-out so the admin can confirm attendance.</p>
+                    <p className="mt-3 text-xs text-gray-500 dark:text-gray-400">A small photo and your location are saved with each check-in and check-out so the admin can confirm attendance. Location must be turned on.</p>
                 </div>
             </section>
 

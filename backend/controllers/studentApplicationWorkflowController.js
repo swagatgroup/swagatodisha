@@ -8,6 +8,79 @@ const path = require('path');
 const documentRequirements = require('../config/documentRequirements');
 const CollegeCourse = require('../models/CollegeCourse');
 const College = require('../models/College');
+const { findCollegeCourse } = require('../utils/courseSeats');
+const {
+    QUALIFICATION_LEVELS, QUALIFICATION_LABELS, QUALIFICATION_DOCUMENTS, requiredQualifications
+} = require('../config/qualifications');
+
+// Upload slots that belong to a qualification level (required by the course level, not always)
+const ACADEMIC_DOC_KEYS = new Set(Object.values(QUALIFICATION_DOCUMENTS).flat());
+
+// Admission level of the application's course (undefined for courses that don't have one yet)
+const getAdmissionLevel = async (application) => {
+    try {
+        return (await findCollegeCourse(application))?.admissionLevel || undefined;
+    } catch (e) {
+        return undefined;
+    }
+};
+
+// Undertaking (page 2 of the PDF): anyone saving the form may set the student's photo/signature;
+// only an agent may set the agent part, and the agent is always the logged-in agent.
+const UNDERTAKING_STUDENT_KEYS = ['studentPhotoUrl', 'studentPhotoAt', 'studentSignatureUrl', 'studentAcceptedAt'];
+const UNDERTAKING_AGENT_KEYS = ['agentPhotoUrl', 'agentPhotoAt', 'agentSignatureUrl', 'agentAcceptedAt'];
+const cleanUndertakingValue = (key, value) => {
+    if (value === null || value === '') return undefined;
+    if (key.endsWith('Url')) return typeof value === 'string' && /^(https?:\/\/|\/)/.test(value) ? value : undefined;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? undefined : date;
+};
+const mergeUndertaking = (existing, incoming, user) => {
+    const prev = existing && typeof existing.toObject === 'function' ? existing.toObject() : (existing || {});
+    const next = { ...prev };
+    if (!incoming || typeof incoming !== 'object') return next;
+    const apply = (keys) => keys.forEach((k) => {
+        if (incoming[k] !== undefined) next[k] = cleanUndertakingValue(k, incoming[k]);
+    });
+    apply(UNDERTAKING_STUDENT_KEYS);
+    if (user?.role === 'agent') {
+        apply(UNDERTAKING_AGENT_KEYS);
+        if (UNDERTAKING_AGENT_KEYS.some((k) => next[k])) {
+            next.agent = user._id;
+            next.agentName = user.fullName || next.agentName;
+        }
+    }
+    return next;
+};
+
+// Previous qualifications from the form: known levels only, numbers as numbers, blanks dropped
+const toNumber = (v) => (v === '' || v === null || v === undefined || Number.isNaN(Number(v)) ? undefined : Number(v));
+const cleanAcademicQualifications = (list) => {
+    if (!Array.isArray(list)) return undefined;
+    return list
+        .filter((q) => q && QUALIFICATION_LEVELS.includes(q.level))
+        .map((q) => ({
+            level: q.level,
+            className: q.className || undefined,
+            stream: q.stream || undefined,
+            board: q.board || undefined,
+            institution: q.institution || undefined,
+            rollNumber: q.rollNumber || undefined,
+            yearOfPassing: toNumber(q.yearOfPassing),
+            subjects: (Array.isArray(q.subjects) ? q.subjects : [])
+                .filter((x) => x && String(x.name || '').trim())
+                .map((x) => ({
+                    name: String(x.name).trim(),
+                    type: x.type === 'OPTIONAL' ? 'OPTIONAL' : 'COMPULSORY',
+                    fullMarks: toNumber(x.fullMarks),
+                    marksObtained: toNumber(x.marksObtained)
+                })),
+            totalFullMarks: toNumber(q.totalFullMarks),
+            totalMarksObtained: toNumber(q.totalMarksObtained),
+            percentage: toNumber(q.percentage),
+            grade: q.grade || undefined
+        }));
+};
 
 // Enrich courseDetails with human-readable institutionName from College model
 // The schema only accepts 'free' | 'paid'. The registration forms leave admissionType empty when
@@ -75,14 +148,23 @@ const calculateTotalFees = async (courseDetails, category) => {
 };
 
 // Document validation helper functions
-const validateDocumentRequirements = (documents, application) => {
+// options.admissionLevel: level of the course (decides which qualification documents are required)
+const validateDocumentRequirements = (documents, application, options = {}) => {
     const errors = [];
     const missing = []; // [{ key, label }] for UIs that let staff upload what's missing
     const warnings = [];
     let missingKisanNumber = false;
 
-    // Base required documents
-    const requiredDocs = [...documentRequirements.required];
+    // Base required documents; qualification documents are added below by course level
+    const requiredDocs = documentRequirements.required.filter(d => !ACADEMIC_DOC_KEYS.has(d.key));
+    const getConfigDoc = (key) => [...documentRequirements.required, ...documentRequirements.optional].find(d => d.key === key);
+    // Certificates for what the student declared on the form
+    if (application?.personalDetails?.hasDisability && getConfigDoc('disability_certificate')) {
+        requiredDocs.push(getConfigDoc('disability_certificate'));
+    }
+    if (application?.personalDetails?.isExServiceman && getConfigDoc('ex_serviceman_certificate')) {
+        requiredDocs.push(getConfigDoc('ex_serviceman_certificate'));
+    }
     
     // Check conditional documents for free admission
     if (application && application.courseDetails && application.courseDetails.admissionType === 'free') {
@@ -178,6 +260,17 @@ const validateDocumentRequirements = (documents, application) => {
         }
     });
 
+    // Previous qualifications the course needs: any one marksheet/certificate slot of that level
+    requiredQualifications(options.admissionLevel).forEach(level => {
+        const keys = QUALIFICATION_DOCUMENTS[level] || [];
+        const hasOne = keys.some(key => uploadedDocs.some(doc => doc.documentType === key && doc.filePath));
+        if (!hasOne && keys.length) {
+            const label = `${QUALIFICATION_LABELS[level]} marksheet / certificate`;
+            errors.push(`Missing required document: ${label}`);
+            missing.push({ key: keys[0], label });
+        }
+    });
+
     return { errors, warnings, missing, missingKisanNumber };
 };
 
@@ -245,7 +338,10 @@ const createApplication = async (req, res) => {
             referralCode,
             password,
             isReferral,
+            academicQualifications,
+            undertaking,
         } = req.body;
+        const finalAcademicQualifications = cleanAcademicQualifications(academicQualifications);
 
         if (await isInactiveCollegeSelection(courseDetails?.selectedCollege)) {
             return res.status(400).json({ success: false, message: INACTIVE_COLLEGE_MESSAGE });
@@ -326,6 +422,8 @@ const createApplication = async (req, res) => {
                 existingStudentDraft.contactDetails = finalContactDetails;
                 existingStudentDraft.courseDetails = await enrichCourseDetails(courseDetails);
                 existingStudentDraft.guardianDetails = normalizedGuardianDetails;
+                if (finalAcademicQualifications) existingStudentDraft.academicQualifications = finalAcademicQualifications;
+                if (undertaking) existingStudentDraft.undertaking = mergeUndertaking(existingStudentDraft.undertaking, undertaking, req.user);
                 existingStudentDraft.isOwnApplication = true;
                 if (financialDetails) existingStudentDraft.financialDetails = financialDetails;
                 
@@ -408,6 +506,8 @@ const createApplication = async (req, res) => {
                     existingDraft.contactDetails = finalContactDetails;
                     existingDraft.courseDetails = await enrichCourseDetails(courseDetails);
                     existingDraft.guardianDetails = normalizedGuardianDetails;
+                    if (finalAcademicQualifications) existingDraft.academicQualifications = finalAcademicQualifications;
+                    if (undertaking) existingDraft.undertaking = mergeUndertaking(existingDraft.undertaking, undertaking, req.user);
                     if (financialDetails) existingDraft.financialDetails = financialDetails;
                     if (referralInfo && referralInfo.referralCode) existingDraft.referralInfo = referralInfo;
 
@@ -484,6 +584,8 @@ const createApplication = async (req, res) => {
             contactDetails: finalContactDetails,
             courseDetails: await enrichCourseDetails(courseDetails),
             guardianDetails: normalizedGuardianDetails,
+            academicQualifications: finalAcademicQualifications,
+            undertaking: undertaking ? mergeUndertaking(null, undertaking, req.user) : undefined,
             financialDetails,
             financialStatus: {
                 totalFees: initialFees,
@@ -703,6 +805,10 @@ const saveDraft = async (req, res) => {
                     } else if (key === 'courseDetails') {
                         // Keep the stored admission type when the payload omits it (some callers send partial courseDetails)
                         appDoc.courseDetails = normalizeAdmissionType(data.courseDetails, appDoc.courseDetails?.admissionType);
+                    } else if (key === 'undertaking') {
+                        appDoc.undertaking = mergeUndertaking(appDoc.undertaking, data.undertaking, req.user);
+                    } else if (key === 'academicQualifications') {
+                        appDoc.academicQualifications = cleanAcademicQualifications(data.academicQualifications);
                     } else {
                         appDoc[key] = data[key];
                     }
@@ -815,8 +921,35 @@ const submitApplication = async (req, res) => {
                 .filter(doc => doc && doc.filePath);
         }
 
+        // Previous qualifications the course needs must be filled in (page 3 of the PDF)
+        const admissionLevel = await getAdmissionLevel(application);
+        const enteredLevels = new Set((application.academicQualifications || []).map(q => q.level));
+        const missingLevels = requiredQualifications(admissionLevel).filter(level => !enteredLevels.has(level));
+        if (missingLevels.length > 0) {
+            return res.status(400).json({
+                success: false,
+                message: `Add the marks of these previous qualifications: ${missingLevels.map(l => QUALIFICATION_LABELS[l]).join(', ')}`,
+            });
+        }
+
+        // Undertaking: the student's photo and signature on their own application; an agent also adds their own
+        const u = application.undertaking || {};
+        const ownApplication = req.user.role === 'student' && String(application.user) === String(req.user._id);
+        if ((ownApplication || req.user.role === 'agent') && (!u.studentPhotoUrl || !u.studentSignatureUrl)) {
+            return res.status(400).json({
+                success: false,
+                message: "Take the student's photo and add the student's signature in the Undertaking section before submitting",
+            });
+        }
+        if (req.user.role === 'agent' && (!u.agentPhotoUrl || !u.agentSignatureUrl)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Take your photo and add your signature in the Undertaking section before submitting',
+            });
+        }
+
         // Validate document requirements
-        const documentValidation = validateDocumentRequirements(documentsArray, application);
+        const documentValidation = validateDocumentRequirements(documentsArray, application, { admissionLevel });
         if (documentValidation.errors.length > 0) {
             return res.status(400).json({
                 success: false,
@@ -992,7 +1125,7 @@ const generateApplicationPDF = async (req, res) => {
         }
 
         // Validate mandatory documents before PDF generation
-        const documentValidation = validateDocumentRequirements(application.documents, application);
+        const documentValidation = validateDocumentRequirements(application.documents, application, { admissionLevel: await getAdmissionLevel(application) });
         if (documentValidation.errors.length > 0) {
             return res.status(400).json({
                 success: false,

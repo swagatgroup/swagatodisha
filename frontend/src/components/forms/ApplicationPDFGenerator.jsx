@@ -4,6 +4,8 @@ import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import api from '../../utils/api';
 import { useSession } from '../../contexts/SessionContext';
+import { requiredQualifications, qualificationTotals, QUALIFICATION_DOCUMENTS, QUALIFICATION_LABELS, QUALIFICATION_LEVELS } from '../../utils/qualifications';
+import { studentUndertaking, agentUndertaking } from '../../utils/undertakingText';
 
 const ApplicationPDFGenerator = ({ formData, application, onPDFGenerated, onCancel, skipDocumentValidation = false, autoGenerate = false, hideUI = false, colleges: propColleges }) => {
     const [isGenerating, setIsGenerating] = useState(false);
@@ -38,7 +40,7 @@ const ApplicationPDFGenerator = ({ formData, application, onPDFGenerated, onCanc
         }
     }, [autoGenerate, isGenerating, pdfUrl]);
 
-    // Helper function to add footer and page numbers (Compact for 2 pages)
+    // Helper function to add footer and page numbers
     const addFooter = (pdf, pageNum, totalPages, pdfContent, pageWidth, pageHeight) => {
         const footerY = pageHeight - 10;
         
@@ -69,68 +71,88 @@ const ApplicationPDFGenerator = ({ formData, application, onPDFGenerated, onCanc
         pdf.text(`Page ${pageNum} of ${totalPages}`, pageWidth - 12, footerY - 1, { align: 'right' });
     };
 
+    // Course record from the institutes list (gives the admission level)
+    const findCourse = (courseDetails = {}) => {
+        const collegeId = courseDetails.selectedCollege?._id || courseDetails.selectedCollege;
+        const college = colleges.find(c => String(c._id) === String(collegeId));
+        const name = String(courseDetails.selectedCourse || courseDetails.courseName || '').trim().toLowerCase();
+        return college?.courses?.find(c => String(c.courseName || '').trim().toLowerCase() === name) || null;
+    };
+
+    // Documents as { type: { url, name } } whether they come as an array (saved) or an object (form)
+    const documentMap = (documents) => {
+        const map = {};
+        const add = (type, doc) => {
+            const url = doc?.filePath || doc?.downloadUrl || doc?.url;
+            if (type && url) map[type] = { ...doc, url };
+        };
+        if (Array.isArray(documents)) documents.forEach(d => add(d.documentType || d.type, d));
+        else if (documents && typeof documents === 'object') Object.entries(documents).forEach(([k, d]) => add(k, d));
+        return map;
+    };
+
     const generatePDF = async () => {
         setIsGenerating(true);
         setError(null);
 
         try {
+            const pdfContent = createPDFContent(formData, application);
+            // Saved documents, plus any uploaded on the form since the application was loaded
+            const docs = { ...documentMap(application?.documents), ...documentMap(formData?.documents) };
+            const course = findCourse(pdfContent.courseDetails);
+
             // Validate mandatory documents before generating PDF
             if (!skipDocumentValidation) {
-            const admissionType = formData?.courseDetails?.admissionType || 'paid';
-            const category = formData?.personalDetails?.category;
-            
-            let mandatoryDocuments = [
-                "passport_photo",
-                "aadhar_card",
-                "marksheet_10th",
-                "tenth_marksheet_certificate"
-            ];
-            
-            if (admissionType !== 'paid') {
-                if (['SC', 'ST'].includes(category)) {
-                    mandatoryDocuments.push("caste_certificate", "income_certificate", "resident_certificate");
-                } else {
+                const admissionType = pdfContent.courseDetails.admissionType || 'paid';
+                const pd = pdfContent.personalDetails;
+                const needed = [['passport_photo', 'Passport Size Photo'], ['aadhar_card', 'Aadhar Card']];
+                if (admissionType !== 'paid') {
                     // PM/CM Kisan are numbers on the form (checked by form validation), not uploads
-                    mandatoryDocuments.push("caste_certificate", "income_certificate", "resident_certificate");
+                    needed.push(['caste_certificate', 'Caste Certificate'], ['income_certificate', 'Income Certificate'], ['resident_certificate', 'Resident Certificate']);
+                }
+                if (pd.hasDisability) needed.push(['disability_certificate', 'Disability Certificate']);
+                if (pd.isExServiceman) needed.push(['ex_serviceman_certificate', 'Ex-Serviceman Certificate']);
+                const missingLabels = needed.filter(([key]) => !docs[key]).map(([, label]) => label);
+                requiredQualifications(course?.admissionLevel).forEach(level => {
+                    if (!QUALIFICATION_DOCUMENTS[level].some(key => docs[key])) {
+                        missingLabels.push(`${QUALIFICATION_LABELS[level]} Marksheet / Certificate`);
+                    }
+                });
+                if (missingLabels.length > 0) {
+                    setError(`Cannot generate PDF. Please upload all mandatory documents: ${missingLabels.join(", ")}`);
+                    setIsGenerating(false);
+                    return;
                 }
             }
-            const missingMandatory = mandatoryDocuments.filter(
-                (doc) => !formData?.documents?.[doc] || !formData.documents[doc].downloadUrl
-            );
-            // Check if at least one 10th marksheet variant exists
-            const has10thMarksheet = formData?.documents?.["marksheet_10th"]?.downloadUrl || formData?.documents?.["tenth_marksheet_certificate"]?.downloadUrl;
-            const actualMissing = missingMandatory.filter(doc => 
-                doc !== "marksheet_10th" && doc !== "tenth_marksheet_certificate"
-            );
-            if (!has10thMarksheet) {
-                actualMissing.push("marksheet_10th");
-            }
-            if (actualMissing.length > 0) {
-                const docLabels = {
-                    "passport_photo": "Passport Size Photo",
-                    "aadhar_card": "Aadhar Card",
-                    "marksheet_10th": "10th Marksheet",
-                    "tenth_marksheet_certificate": "10th Marksheet cum Certificate",
-                    "caste_certificate": "Caste Certificate",
-                    "income_certificate": "Income Certificate",
+
+            // 4 PAGES (a page 3 with many qualifications may continue on an extra page):
+            // 1. Student details  2. Photo, undertaking and signatures (student, and agent when involved)
+            // 3. Previous qualifications with marks, and the uploaded documents  4. Terms, declaration, signatures
+
+            // ==========================================
+            // FETCH IMAGES BEFORE PDF GENERATION
+            // ==========================================
+            // Any image (passport photo, selfie, signature) as a JPEG data URL with its size; null if it fails
+            const loadImage = (url) => new Promise((resolve) => {
+                if (!url || url.includes('example.com')) return resolve(null);
+                const img = new Image();
+                img.crossOrigin = 'anonymous';
+                img.onload = () => {
+                    try {
+                        const canvas = document.createElement('canvas');
+                        canvas.width = img.naturalWidth;
+                        canvas.height = img.naturalHeight;
+                        const ctx = canvas.getContext('2d');
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillRect(0, 0, canvas.width, canvas.height);
+                        ctx.drawImage(img, 0, 0);
+                        resolve({ data: canvas.toDataURL('image/jpeg', 0.85), ratio: img.naturalWidth / img.naturalHeight });
+                    } catch (e) { resolve(null); }
                 };
-                const missingLabels = actualMissing.map(doc => docLabels[doc] || doc);
-                setError(`Cannot generate PDF. Please upload all mandatory documents: ${missingLabels.join(", ")}`);
-                setIsGenerating(false);
-                return;
-            }
+                img.onerror = () => resolve(null);
+                img.src = url;
+            });
 
-            }
-
-            // Create a comprehensive PDF content
-            const pdfContent = createPDFContent(formData, application);
-
-            // Generate premium PDF using jsPDF - EXACTLY 2 PAGES
-            // PAGE 1: All form details (Personal, Contact, Family/Academic, Documents)
-            // PAGE 2: Terms and Conditions + Signatures
-            // ==========================================
-            // FETCH IMAGES ASYNC BEFORE PDF GENERATION
-            // ==========================================
             let logoBase64 = null;
             let logoRatio = 1;
             try {
@@ -149,343 +171,448 @@ const ApplicationPDFGenerator = ({ formData, application, onPDFGenerated, onCanc
                 });
             } catch(e) { console.log('Logo load failed', e); }
 
-            let photoBase64 = null;
-            let photoUrl = null;
-            if (Array.isArray(formData?.documents)) {
-                const doc = formData.documents.find(d => d.documentType === 'passport_photo' || d.type === 'passport_photo');
-                photoUrl = doc?.filePath || doc?.downloadUrl || doc?.url;
-            } else {
-                photoUrl = formData?.documents?.passport_photo?.downloadUrl || formData?.documents?.passport_photo?.url || formData?.documents?.passport_photo?.filePath;
-            }
+            const u = pdfContent.undertaking || {};
+            const [passportPhoto, studentSelfie, studentSignature, agentSelfie, agentSignature] = await Promise.all([
+                loadImage(docs.passport_photo?.url),
+                loadImage(u.studentPhotoUrl),
+                loadImage(u.studentSignatureUrl),
+                loadImage(u.agentPhotoUrl),
+                loadImage(u.agentSignatureUrl),
+            ]);
 
-            if (photoUrl) {
-                try {
-                    photoBase64 = await new Promise((resolve) => {
-                        const img = new Image();
-                        img.crossOrigin = 'anonymous';
-                        img.onload = () => {
-                            const canvas = document.createElement('canvas');
-                            canvas.width = img.naturalWidth;
-                            canvas.height = img.naturalHeight;
-                            canvas.getContext('2d').drawImage(img, 0, 0);
-                            resolve(canvas.toDataURL('image/jpeg', 0.85));
-                        };
-                        img.onerror = () => resolve(null);
-                        img.src = photoUrl;
-                    });
-                } catch(e) { console.log('Photo load failed', e); }
-            }
-
-            // Generate premium PDF using jsPDF
             const pdf = new jsPDF('p', 'mm', 'a4');
             const pageWidth = pdf.internal.pageSize.getWidth();
             const pageHeight = pdf.internal.pageSize.getHeight();
-            let yPosition = 0;
+            const NAVY = [25, 42, 86];
+            const leftColX = 15;
+            const fullWidth = pageWidth - 30;
+            const contentBottom = pageHeight - 22; // keep clear of the footer
 
             pdf.setFont('times', 'normal');
 
             const drawPageBorders = (p) => {
-                p.setDrawColor(25, 42, 86); // Navy blue
+                p.setDrawColor(...NAVY);
                 p.setLineWidth(1.0);
                 p.rect(10, 10, pageWidth - 20, pageHeight - 20);
                 p.setLineWidth(0.3);
                 p.rect(12, 12, pageWidth - 24, pageHeight - 24);
-                
-                // Add watermark
+
+                // Watermark
                 if (logoBase64) {
                     p.setGState(new p.GState({opacity: 0.1}));
-                    let wmHeight = 60; // Scale down for clean, professional look
+                    let wmHeight = 60;
                     let wmWidth = wmHeight * logoRatio;
-                    
-                    // Ensure it doesn't get distorted or overflow
                     if (wmWidth > pageWidth - 60) {
                         wmWidth = pageWidth - 60;
                         wmHeight = wmWidth / logoRatio;
                     }
-                    
                     p.addImage(logoBase64, 'PNG', (pageWidth - wmWidth)/2, (pageHeight - wmHeight)/2, wmWidth, wmHeight);
                     p.setGState(new p.GState({opacity: 1.0}));
                 }
             };
-            drawPageBorders(pdf);
 
-            // ============================================
-            // HEADER
-            // ============================================
-            yPosition = 18;
-            
-            // Logo centered
-            if (logoBase64) {
-                const logoHeight = 25;
-                const logoWidth = logoHeight * logoRatio;
-                pdf.addImage(logoBase64, 'PNG', (pageWidth - logoWidth) / 2, yPosition, logoWidth, logoHeight);
-            }
-            
-            yPosition += 32;
-            
-            // Admission Form Title
-            pdf.setTextColor(25, 42, 86);
-            pdf.setFont('times', 'bold');
-            pdf.setFontSize(16);
-            pdf.text('ADMISSION FORM', pageWidth / 2, yPosition, { align: 'center' });
-            // Add underline to title
-            const titleWidth = pdf.getTextWidth('ADMISSION FORM');
-            pdf.setDrawColor(25, 42, 86);
-            pdf.setLineWidth(0.5);
-            pdf.line((pageWidth - titleWidth)/2, yPosition + 1.5, (pageWidth + titleWidth)/2, yPosition + 1.5);
-            
-            yPosition += 10;
-            
-            // Passport Photo top right
-            const photoBoxWidth = 35;
-            const photoBoxHeight = 45;
-            const photoX = pageWidth - 15 - photoBoxWidth;
-            const photoY = 18;
-            
-            pdf.setDrawColor(0, 0, 0);
-            pdf.setLineWidth(0.5);
-            pdf.rect(photoX, photoY, photoBoxWidth, photoBoxHeight);
-            if (photoBase64) {
-                pdf.addImage(photoBase64, 'JPEG', photoX + 0.5, photoY + 0.5, photoBoxWidth - 1, photoBoxHeight - 1);
-            } else {
-                pdf.setFont('times', 'normal');
-                pdf.setFontSize(9);
-                pdf.text('Affix', photoX + photoBoxWidth/2, photoY + photoBoxHeight/2 - 2, { align: 'center' });
-                pdf.text('Passport Photo', photoX + photoBoxWidth/2, photoY + photoBoxHeight/2 + 2, { align: 'center' });
-            }
+            const fmtDate = (raw) => {
+                if (!raw) return '';
+                const d = new Date(raw);
+                if (Number.isNaN(d.getTime())) return String(raw);
+                return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+            };
+            const today = fmtDate(new Date());
 
-            // ============================================
-            // BOXED FIELD HELPER
-            // ============================================
-            const drawBoxedField = (label, value, x, y, w, h = 10) => {
-                pdf.setFont('times', 'normal');
-                pdf.setFontSize(8);
+            const pageTitle = (title, y) => {
+                pdf.setTextColor(...NAVY);
+                pdf.setFont('times', 'bold');
+                pdf.setFontSize(15);
+                pdf.text(title, pageWidth / 2, y, { align: 'center' });
+                const w = pdf.getTextWidth(title);
+                pdf.setDrawColor(...NAVY);
+                pdf.setLineWidth(0.5);
+                pdf.line((pageWidth - w) / 2, y + 1.5, (pageWidth + w) / 2, y + 1.5);
                 pdf.setTextColor(0, 0, 0);
-                pdf.text(label, x, y - 1.5);
-                
+            };
+
+            const sectionHeading = (text, y) => {
+                pdf.setFont('times', 'bold');
+                pdf.setFontSize(9.5);
+                pdf.setTextColor(...NAVY);
+                pdf.text(text, leftColX, y);
+                pdf.setDrawColor(...NAVY);
+                pdf.setLineWidth(0.3);
+                pdf.line(leftColX, y + 1.2, leftColX + fullWidth, y + 1.2);
+                pdf.setTextColor(0, 0, 0);
+                return y + 6.5;
+            };
+
+            // Boxed field: label above, value inside (shrinks to fit, then cuts with …)
+            const drawBoxedField = (label, value, x, y, w, h = 8) => {
+                pdf.setFont('times', 'normal');
+                pdf.setFontSize(7);
+                pdf.setTextColor(60, 60, 60);
+                pdf.text(label, x, y - 1.3);
                 pdf.setDrawColor(50, 50, 50);
                 pdf.setLineWidth(0.3);
-                pdf.setFillColor(255, 255, 255);
-                // Draw box
                 pdf.rect(x, y, w, h);
-                
                 pdf.setFont('times', 'bold');
-                pdf.setFontSize(9);
                 pdf.setTextColor(0, 0, 0);
-                
-                // Truncate if too long, or split
-                const textStr = (value || 'N/A').toString();
-                let textY = y + 7;
-                const splitText = pdf.splitTextToSize(textStr, w - 4);
-                
-                if (splitText.length > 1 && h < 12) {
-                    pdf.setFontSize(7);
-                    pdf.text(splitText[0], x + 2, textY - 1);
+                let text = (value === undefined || value === null || String(value).trim() === '' ? 'N/A' : String(value)).replace(/\s+/g, ' ').trim();
+                let size = 8.5;
+                pdf.setFontSize(size);
+                while (pdf.getTextWidth(text) > w - 3 && size > 6.5) {
+                    size -= 0.5;
+                    pdf.setFontSize(size);
+                }
+                while (pdf.getTextWidth(text) > w - 3 && text.length > 3) text = `${text.slice(0, -2)}…`;
+                pdf.text(text, x + 1.5, y + h / 2 + 1.3);
+            };
+
+            // A row of fields across the page; widths are fractions of the full width
+            const ROW = 12.5;
+            const fieldRow = (fields, y) => {
+                const gap = 4;
+                const totalGap = gap * (fields.length - 1);
+                let x = leftColX;
+                fields.forEach(([label, value, frac]) => {
+                    const w = (fullWidth - totalGap) * (frac || 1 / fields.length);
+                    drawBoxedField(label, value, x, y, w);
+                    x += w + gap;
+                });
+                return y + ROW;
+            };
+
+            const wrapText = (text, x, y, width, size = 9.5, lineH = 4.4) => {
+                pdf.setFont('times', 'normal');
+                pdf.setFontSize(size);
+                pdf.setTextColor(0, 0, 0);
+                const lines = pdf.splitTextToSize(text, width);
+                pdf.text(lines, x, y);
+                return y + lines.length * lineH;
+            };
+
+            const imageBox = (img, x, y, w, h, emptyLines) => {
+                pdf.setDrawColor(0, 0, 0);
+                pdf.setLineWidth(0.4);
+                pdf.rect(x, y, w, h);
+                if (img) {
+                    // Fit inside the box without stretching
+                    let iw = w - 1;
+                    let ih = iw / img.ratio;
+                    if (ih > h - 1) { ih = h - 1; iw = ih * img.ratio; }
+                    pdf.addImage(img.data, 'JPEG', x + (w - iw) / 2, y + (h - ih) / 2, iw, ih);
                 } else {
-                    pdf.text(splitText[0] || '', x + 2, textY);
+                    pdf.setFont('times', 'normal');
+                    pdf.setFontSize(8);
+                    pdf.setTextColor(120, 120, 120);
+                    emptyLines.forEach((line, i) => pdf.text(line, x + w / 2, y + h / 2 - 2 + i * 4, { align: 'center' }));
+                    pdf.setTextColor(0, 0, 0);
                 }
             };
-            
-            // Layout Configuration
-            const leftColX = 15;
-            let currentY = yPosition + 5; // Starting below ADMISSION FORM
-            
-            // --------------------------------------------
-            // Fields left of the photo (if overlapping)
-            // --------------------------------------------
-            const instituteName = pdfContent.courseDetails.institutionName
-                || (colleges.find(c => c._id === pdfContent.courseDetails.selectedCollege || c._id?.toString() === pdfContent.courseDetails.selectedCollege?.toString())?.name)
-                || pdfContent.courseDetails.selectedCollege?.name
+
+            const pd = pdfContent.personalDetails;
+            const cd = pdfContent.contactDetails;
+            const crs = pdfContent.courseDetails;
+            const gd = pdfContent.guardianDetails;
+            const instituteName = crs.institutionName
+                || (colleges.find(c => c._id === crs.selectedCollege || c._id?.toString() === crs.selectedCollege?.toString())?.name)
+                || crs.selectedCollege?.name
                 || '';
-
-            if (currentY < photoY + photoBoxHeight + 5) {
-                // Fields to the left of the photo
-                const leftWidth = pageWidth - 15 - photoBoxWidth - 20; // 20 spacing
-                const halfWidth = (leftWidth - 5) / 2;
-                
-                drawBoxedField('Course', pdfContent.courseDetails.selectedCourse || pdfContent.courseDetails.courseName, leftColX, currentY, leftWidth);
-                currentY += 16;
-                
-                drawBoxedField('Institute Name', instituteName, leftColX, currentY, leftWidth);
-                currentY += 16;
-                
-                drawBoxedField('Stream', pdfContent.courseDetails.stream, leftColX, currentY, halfWidth);
-                drawBoxedField('Session', selectedSession || pdfContent.session || '2024-2025', leftColX + halfWidth + 5, currentY, halfWidth);
-                currentY += 16;
-                
-                const admissionTypeValue = (pdfContent.courseDetails.admissionType || 'paid') === 'paid' 
-                    ? 'Paid (Studying by paying the course fee by him/her)' 
-                    : 'Scholarship (Student is studying on scholarship money)';
-                drawBoxedField('Admission Type', admissionTypeValue, leftColX, currentY, leftWidth);
-                currentY += 16;
-                
-                // Make sure we clear the photo
-                if (currentY < photoY + photoBoxHeight + 5) {
-                    currentY = photoY + photoBoxHeight + 5;
-                }
-            } else {
-                currentY = photoY + photoBoxHeight + 5;
-            }
-            
-            // --------------------------------------------
-            // Full Width Grid
-            // --------------------------------------------
-            const fullWidth = pageWidth - 30;
-            const halfW = (fullWidth - 5) / 2;
-            const thirdW = (fullWidth - 10) / 3;
-            
-            drawBoxedField('First Name', pdfContent.personalDetails.fullName, leftColX, currentY, halfW);
-            drawBoxedField('Father/Husband Name', pdfContent.personalDetails.fathersName, leftColX + halfW + 5, currentY, halfW);
-            currentY += 16;
-            
-            drawBoxedField('Aadhar Card No.', pdfContent.personalDetails.aadharNumber, leftColX, currentY, thirdW);
-            drawBoxedField('Gender', pdfContent.personalDetails.gender, leftColX + thirdW + 5, currentY, thirdW);
-            const dobRaw = pdfContent.personalDetails.dateOfBirth;
-            const dobFormatted = dobRaw ? (() => { try { const d = new Date(dobRaw); return isNaN(d) ? dobRaw : `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')}/${d.getFullYear()}`; } catch { return dobRaw; } })() : '';
-            drawBoxedField('Birth Date', dobFormatted, leftColX + (thirdW * 2) + 10, currentY, thirdW);
-            currentY += 16;
-            
-            drawBoxedField('Category', pdfContent.personalDetails.category || pdfContent.personalDetails.status, leftColX, currentY, thirdW);
-            drawBoxedField('Email Id', pdfContent.contactDetails.email, leftColX + thirdW + 5, currentY, thirdW * 2 + 5);
-            currentY += 16;
-
-            drawBoxedField('OTR Number', pdfContent.personalDetails.otrNumber || 'Not Available', leftColX, currentY, halfW);
-            drawBoxedField('APAAR ID', pdfContent.personalDetails.apaarId || 'Not Available', leftColX + halfW + 5, currentY, halfW);
-            currentY += 16;
-            
-            drawBoxedField('Phone Number', pdfContent.contactDetails.primaryPhone, leftColX, currentY, halfW);
-            drawBoxedField('Guardian Phone', pdfContent.guardianDetails.guardianPhone, leftColX + halfW + 5, currentY, halfW);
-            currentY += 24;
-            
-            // Address Blocks
-            pdf.setFont('times', 'bold');
-            pdf.setFontSize(10);
-            pdf.setTextColor(0,0,0);
-            pdf.text('Correspondence Address:', leftColX, currentY);
-            currentY += 5;
-            
-            drawBoxedField('Address Line 1', pdfContent.contactDetails.permanentAddress?.street, leftColX, currentY, halfW + thirdW);
-            drawBoxedField('State', pdfContent.contactDetails.permanentAddress?.state, leftColX + halfW + thirdW + 5, currentY, fullWidth - (halfW + thirdW + 5));
-            currentY += 16;
-            
-            drawBoxedField('City / District', (pdfContent.contactDetails.permanentAddress?.city || '') + ' / ' + (pdfContent.contactDetails.permanentAddress?.district || ''), leftColX, currentY, halfW);
-            drawBoxedField('Pin Code', pdfContent.contactDetails.permanentAddress?.pincode, leftColX + halfW + 5, currentY, thirdW);
-            drawBoxedField('Country', 'India', leftColX + halfW + thirdW + 10, currentY, fullWidth - (halfW + thirdW + 10));
-            currentY += 24;
-            
-            // Previous Qualifications Table
-            pdf.setFont('times', 'bold');
-            pdf.setFontSize(10);
-            pdf.text('Previous Qualification / Documents:', leftColX, currentY);
-            currentY += 5;
-            
-            let docsArray = [];
-            if (Array.isArray(pdfContent.documents)) {
-                docsArray = pdfContent.documents;
-            } else if (pdfContent.documents && typeof pdfContent.documents === 'object') {
-                docsArray = Object.entries(pdfContent.documents).map(([k, v]) => ({
-                    documentType: k,
-                    ...v
-                }));
-            }
-
-            if (docsArray.length > 0) {
-                let docX = leftColX;
-                let docY = currentY;
-                const docBoxW = (fullWidth - 15) / 4;
-                
-                const documentNames = {
-                    'passport_photo': 'Passport Photo',
-                    'aadhar_card': 'Aadhar Card',
-                    'marksheet_10th': '10th Marksheet',
-                    'tenth_marksheet_certificate': '10th Cert',
-                    'marksheet_12th': '12th Marksheet',
-                    'transfer_certificate': 'Transfer Cert',
-                    'caste_certificate': 'Caste Cert',
-                    'income_certificate': 'Income Cert'
-                };
-
-                docsArray.forEach((docItem, i) => {
-                    if (i > 0 && i % 4 === 0) {
-                        docX = leftColX;
-                        docY += 16;
-                    }
-                    
-                    // Draw box
-                    pdf.setFillColor(255, 255, 255);
-                    pdf.setDrawColor(50, 50, 50);
-                    pdf.setLineWidth(0.3);
-                    pdf.rect(docX, docY, docBoxW, 10, 'FD');
-                    
-                    // Label
-                    pdf.setFont('times', 'bold');
-                    pdf.setFontSize(8);
-                    pdf.setTextColor(25, 42, 86);
-                    const docType = docItem.documentType || docItem.fileName || 'Document ' + i;
-                    const docNameDisplay = documentNames[docType] || docType.replace(/_/g, ' ');
-                    
-                    // Truncate label if too long
-                    const truncatedLabel = docNameDisplay.length > 20 ? docNameDisplay.substring(0, 18) + '...' : docNameDisplay;
-                    pdf.text(truncatedLabel, docX + 1, docY - 1);
-                    
-                    // Link
-                    const docUrl = docItem.filePath || docItem.downloadUrl || docItem.url;
-                    
-                    // Filter out fake placeholder URLs from old test submissions
-                    const isValidUrl = docUrl && !docUrl.includes('example.com') && (docUrl.startsWith('http') || docUrl.startsWith('/'));
-                    
-                    if (isValidUrl) {
-                        pdf.setFont('times', 'bold');
-                        pdf.setFontSize(9);
-                        pdf.setTextColor(0, 102, 204); // Blue color for link
-                        pdf.textWithLink('View Document', docX + 2, docY + 6, { url: docUrl });
-                    } else if (docUrl && docUrl.includes('example.com')) {
-                        pdf.setFont('times', 'normal');
-                        pdf.setFontSize(8);
-                        pdf.setTextColor(200, 80, 80);
-                        pdf.text('Re-upload Needed', docX + 2, docY + 6);
-                    } else {
-                        pdf.setFont('times', 'normal');
-                        pdf.setFontSize(9);
-                        pdf.setTextColor(150, 150, 150);
-                        pdf.text('Not Uploaded', docX + 2, docY + 6);
-                    }
-                    
-                    docX += docBoxW + 5;
-                });
-                currentY = docY + 24;
-            } else {
-                pdf.setFont('times', 'normal');
-                pdf.setFontSize(9);
-                pdf.text('No documents uploaded', leftColX, currentY + 5);
-                currentY += 16;
-            }
+            const courseName = crs.selectedCourse || crs.courseName || '';
+            const sessionText = crs.session || selectedSession || pdfContent.session || '';
 
             // ============================================
-            // PAGE 2: TERMS, CONDITIONS, & SIGNATURES
+            // PAGE 1: STUDENT DETAILS
+            // ============================================
+            drawPageBorders(pdf);
+            if (logoBase64) {
+                let logoHeight = 22;
+                let logoWidth = logoHeight * logoRatio;
+                if (logoWidth > 90) { logoWidth = 90; logoHeight = logoWidth / logoRatio; }
+                pdf.addImage(logoBase64, 'PNG', (pageWidth - logoWidth) / 2, 16, logoWidth, logoHeight);
+            }
+            pageTitle('ADMISSION FORM', 46);
+            pdf.setFont('times', 'normal');
+            pdf.setFontSize(8);
+            pdf.text(`Application ID: ${pdfContent.applicationId}    |    Date: ${today}`, pageWidth / 2, 52, { align: 'center' });
+
+            // Passport photo, top right
+            imageBox(passportPhoto, pageWidth - 15 - 32, 16, 32, 40, ['Affix', 'Passport Photo']);
+
+            const admissionTypeValue = (crs.admissionType || 'paid') === 'paid'
+                ? 'Paid (Studying by paying the course fee by him/her)'
+                : 'Scholarship (Student is studying on scholarship money)';
+            const referral = pdfContent.referralInfo?.referralCode || pdfContent.referralCode || '';
+            const address = (a = {}) => [a.street].filter(Boolean).join(', ');
+            const present = cd.presentSameAsPermanent ? (cd.permanentAddress || {}) : (cd.currentAddress || {});
+            const kisan = [pd.pmKisanNumber && `PM ${pd.pmKisanNumber}`, pd.cmKisanNumber && `CM ${pd.cmKisanNumber}`].filter(Boolean).join(' / ');
+
+            let y = sectionHeading('COURSE DETAILS', 61);
+            y = fieldRow([['Course', courseName, 0.5], ['Institute Name', instituteName, 0.5]], y);
+            y = fieldRow([['Stream', crs.stream], ['Session', sessionText], ['Board / University of this course', crs.board]], y);
+            y = fieldRow([['Admission Type', admissionTypeValue, 0.68], ['Referral Code', referral || 'None', 0.32]], y);
+
+            y = sectionHeading('PERSONAL DETAILS', y);
+            y = fieldRow([['Full Name', pd.fullName, 0.5], ['Father/Husband Name', pd.fathersName, 0.5]], y);
+            y = fieldRow([["Mother's Name", pd.mothersName], ['Date of Birth', fmtDate(pd.dateOfBirth)], ['Gender', pd.gender]], y);
+            y = fieldRow([['Aadhar Card No.', pd.aadharNumber], ['Category', pd.category || pd.status], ['Nationality', pd.nationality || 'Indian']], y);
+            y = fieldRow([
+                ['Marital Status', pd.maritalStatus],
+                ['Person with Disability', pd.hasDisability ? `Yes${pd.disabilityType ? ` - ${pd.disabilityType}` : ''}${pd.disabilityPercentage ? ` (${pd.disabilityPercentage}%)` : ''}` : 'No'],
+                ['Ex-Serviceman', pd.isExServiceman ? `Yes${pd.exServicemanRelation ? ` (${pd.exServicemanRelation === 'Self' ? 'Self' : 'Ward / Dependent'})` : ''}` : 'No'],
+            ], y);
+            y = fieldRow([['OTR Number', pd.otrNumber || 'Not Available'], ['APAAR ID', pd.apaarId || 'Not Available'], ['PM / CM Kisan No.', kisan || 'Not Applicable']], y);
+
+            y = sectionHeading('CONTACT AND GUARDIAN DETAILS', y);
+            y = fieldRow([['Phone Number', cd.primaryPhone, 0.28], ['WhatsApp Number', cd.whatsappNumber, 0.28], ['Email Id', cd.email, 0.44]], y);
+            y = fieldRow([['Guardian Name', gd.guardianName], ['Relationship', gd.relationship], ['Guardian Phone', gd.guardianPhone]], y);
+
+            const addressRows = (title, a) => {
+                y = sectionHeading(title, y);
+                y = fieldRow([['Address Line', address(a), 0.68], ['State', a.state, 0.32]], y);
+                y = fieldRow([['City', a.city], ['District', a.district], ['Pin Code', a.pincode], ['Country', a.country || 'India']], y);
+            };
+            addressRows('PERMANENT ADDRESS', cd.permanentAddress || {});
+            addressRows(cd.presentSameAsPermanent ? 'PRESENT ADDRESS (same as permanent address)' : 'PRESENT ADDRESS', present);
+
+            // ============================================
+            // PAGE 2: PHOTO, UNDERTAKING AND SIGNATURES
             // ============================================
             pdf.addPage();
             drawPageBorders(pdf);
-            
+            pageTitle('UNDERTAKING AND CONSENT', 24);
+            pdf.setFont('times', 'normal');
+            pdf.setFontSize(8);
+            pdf.text(`Application ID: ${pdfContent.applicationId}    |    ${courseName}${instituteName ? `, ${instituteName}` : ''}`, pageWidth / 2, 30, { align: 'center', maxWidth: fullWidth });
+
+            const agentName = u.agentName || pdfContent.agentName || '';
+            const viaAgent = !!(u.agentPhotoUrl || u.agentSignatureUrl || agentName || pdfContent.submitterRole === 'agent');
+            const photoW = 32;
+            const photoH = 40;
+            const textW = fullWidth - photoW - 8;
+
+            const signatureBlock = (img, caption, name, date, x, yTop) => {
+                const w = 55;
+                const h = 16;
+                if (img) {
+                    let iw = w;
+                    let ih = iw / img.ratio;
+                    if (ih > h) { ih = h; iw = ih * img.ratio; }
+                    pdf.addImage(img.data, 'JPEG', x, yTop + (h - ih), iw, ih);
+                }
+                pdf.setDrawColor(100, 100, 100);
+                pdf.setLineWidth(0.3);
+                pdf.line(x, yTop + h + 1, x + w, yTop + h + 1);
+                pdf.setFont('times', 'bold');
+                pdf.setFontSize(9);
+                pdf.text(caption, x, yTop + h + 5);
+                pdf.setFont('times', 'normal');
+                pdf.setFontSize(8);
+                pdf.text(`Name: ${name || '________________'}`, x, yTop + h + 9);
+                pdf.text(`Date: ${date || '___ / ___ / 20__'}`, x, yTop + h + 13);
+                return yTop + h + 15;
+            };
+
+            const undertakingBlock = (heading, lines, photo, photoCaption, photoDate, sig, sigCaption, name, sigDate, yStart) => {
+                let yy = sectionHeading(heading, yStart);
+                const photoX = pageWidth - 15 - photoW;
+                imageBox(photo, photoX, yy - 2, photoW, photoH, ['Photo not', 'taken']);
+                pdf.setFont('times', 'normal');
+                pdf.setFontSize(7);
+                pdf.text(photoCaption, photoX + photoW / 2, yy + photoH + 1.5, { align: 'center' });
+                if (photoDate) pdf.text(`Taken on ${photoDate}`, photoX + photoW / 2, yy + photoH + 4.5, { align: 'center' });
+                let ty = yy + 2;
+                lines.forEach((line) => { ty = wrapText(line, leftColX, ty, textW, 9.5, 4.3) + 1.5; });
+                yy = Math.max(ty, yy + photoH + 6) + 2;
+                return signatureBlock(sig, sigCaption, name, sigDate, leftColX, yy) + 4;
+            };
+
+            let y2 = 38;
+            y2 = undertakingBlock(
+                "STUDENT'S UNDERTAKING",
+                studentUndertaking({ studentName: pd.fullName, fathersName: pd.fathersName, gender: pd.gender, courseName, institutionName: instituteName, session: sessionText, viaAgent }),
+                studentSelfie, "Student's photo", fmtDate(u.studentPhotoAt),
+                studentSignature, 'Signature of Student', pd.fullName, fmtDate(u.studentAcceptedAt),
+                y2,
+            );
+            if (viaAgent) {
+                undertakingBlock(
+                    "AGENT'S UNDERTAKING",
+                    agentUndertaking({ agentName, studentName: pd.fullName }),
+                    agentSelfie, "Agent's photo", fmtDate(u.agentPhotoAt),
+                    agentSignature, 'Signature of Agent', agentName, fmtDate(u.agentAcceptedAt),
+                    y2,
+                );
+            } else {
+                y2 = sectionHeading('AGENT', y2);
+                wrapText(
+                    pdfContent.referralInfo?.referralType === 'agent' && referral
+                        ? `This form was not filled by an agent. Referral code used: ${referral}.`
+                        : 'This admission was not done through an agent.',
+                    leftColX, y2, fullWidth,
+                );
+            }
+
+            // ============================================
+            // PAGE 3: PREVIOUS QUALIFICATIONS AND DOCUMENTS
+            // ============================================
+            pdf.addPage();
+            drawPageBorders(pdf);
+            pageTitle('PREVIOUS QUALIFICATIONS AND DOCUMENTS', 24);
+            let y3 = 34;
+            const continuePage = (needed) => {
+                if (y3 + needed <= contentBottom) return;
+                pdf.addPage();
+                drawPageBorders(pdf);
+                pageTitle('PREVIOUS QUALIFICATIONS AND DOCUMENTS (continued)', 24);
+                y3 = 34;
+            };
+
+            const qualifications = [...(pdfContent.academicQualifications || [])]
+                .sort((a, b) => QUALIFICATION_LEVELS.indexOf(a.level) - QUALIFICATION_LEVELS.indexOf(b.level));
+            const cols = [leftColX + 2, leftColX + 92, leftColX + 120, leftColX + 150];
+            const rowH = 5.2;
+
+            if (qualifications.length === 0) {
+                y3 = wrapText('No previous qualification was entered on this application.', leftColX, y3, fullWidth) + 4;
+            }
+            qualifications.forEach((q) => {
+                const subjects = q.subjects || [];
+                continuePage(26 + subjects.length * rowH);
+                const t = qualificationTotals(q);
+                const title = [QUALIFICATION_LABELS[q.level] || q.level, q.className, q.stream && String(q.stream).trim()].filter(Boolean).join(' - ');
+                pdf.setFillColor(230, 236, 248);
+                pdf.rect(leftColX, y3, fullWidth, 7, 'F');
+                pdf.setFont('times', 'bold');
+                pdf.setFontSize(10);
+                pdf.setTextColor(...NAVY);
+                pdf.text(title, leftColX + 2, y3 + 4.9);
+                pdf.text(`Year of passing: ${q.yearOfPassing || 'N/A'}`, leftColX + fullWidth - 2, y3 + 4.9, { align: 'right' });
+                pdf.setTextColor(0, 0, 0);
+                y3 += 11;
+                pdf.setFont('times', 'normal');
+                pdf.setFontSize(8.5);
+                const info = [`Board / University: ${q.board || 'N/A'}`, `School / College: ${q.institution || 'N/A'}`, `Roll No.: ${q.rollNumber || 'N/A'}`].join('     ');
+                y3 = wrapText(info, leftColX + 2, y3, fullWidth - 4, 8.5, 4) + 1;
+
+                if (subjects.length) {
+                    pdf.setFont('times', 'bold');
+                    pdf.setFontSize(8.5);
+                    pdf.setDrawColor(180, 180, 180);
+                    pdf.setLineWidth(0.2);
+                    ['Subject', 'Type', 'Full Marks', 'Marks Obtained'].forEach((h, i) => pdf.text(h, cols[i], y3 + 3.6));
+                    pdf.line(leftColX, y3 + rowH, leftColX + fullWidth, y3 + rowH);
+                    y3 += rowH;
+                    pdf.setFont('times', 'normal');
+                    subjects.forEach((sub) => {
+                        pdf.text(pdf.splitTextToSize(String(sub.name), 86)[0], cols[0], y3 + 3.6);
+                        pdf.text(sub.type === 'OPTIONAL' ? 'Optional' : 'Compulsory', cols[1], y3 + 3.6);
+                        pdf.text(sub.fullMarks !== undefined && sub.fullMarks !== null && sub.fullMarks !== '' ? String(sub.fullMarks) : '-', cols[2], y3 + 3.6);
+                        pdf.text(sub.marksObtained !== undefined && sub.marksObtained !== null && sub.marksObtained !== '' ? String(sub.marksObtained) : '-', cols[3], y3 + 3.6);
+                        pdf.line(leftColX, y3 + rowH, leftColX + fullWidth, y3 + rowH);
+                        y3 += rowH;
+                    });
+                }
+                pdf.setFont('times', 'bold');
+                pdf.setFontSize(8.5);
+                pdf.text('Total', cols[0], y3 + 3.6);
+                pdf.text(t.full !== null && t.full !== undefined ? String(t.full) : '-', cols[2], y3 + 3.6);
+                pdf.text(t.obtained !== null && t.obtained !== undefined ? String(t.obtained) : '-', cols[3], y3 + 3.6);
+                y3 += rowH + 1;
+                pdf.setFont('times', 'normal');
+                const result = [`Percentage: ${t.percentage !== null && t.percentage !== undefined ? `${t.percentage}%` : 'N/A'}`, `Division / Grade: ${q.grade || 'N/A'}`].join('     ');
+                pdf.text(result, leftColX + 2, y3 + 3);
+                // Link to the uploaded marksheet / certificate of this level
+                const proof = (QUALIFICATION_DOCUMENTS[q.level] || []).find(k => docs[k] && !docs[k].url.includes('example.com'));
+                if (proof) {
+                    pdf.setTextColor(0, 102, 204);
+                    pdf.setFont('times', 'bold');
+                    pdf.textWithLink('View Marksheet / Certificate', leftColX + fullWidth - 45, y3 + 3, { url: docs[proof].url });
+                    pdf.setTextColor(0, 0, 0);
+                } else {
+                    pdf.setTextColor(150, 150, 150);
+                    pdf.text('Marksheet not uploaded', leftColX + fullWidth - 45, y3 + 3);
+                    pdf.setTextColor(0, 0, 0);
+                }
+                y3 += 9;
+            });
+
+            // Every uploaded document, with a link
+            const documentNames = {
+                passport_photo: 'Passport Photo',
+                aadhar_card: 'Aadhar Card',
+                marksheet_10th: '10th Marksheet',
+                tenth_marksheet_certificate: '10th Cert',
+                marksheet_12th: '12th Marksheet',
+                twelfth_marksheet: '+2 Marksheet',
+                twelfth_certificate: '+2 Certificate',
+                graduation_marksheet: 'Graduation Marksheet',
+                graduation_certificate: 'Graduation Cert',
+                pg_marksheet: "Master's Marksheet",
+                pg_certificate: "Master's Cert",
+                previous_class_marksheet: 'Previous Class Cert',
+                higher_qualification_certificate: 'Higher Qualification',
+                disability_certificate: 'Disability Cert',
+                ex_serviceman_certificate: 'Ex-Serviceman Cert',
+                transfer_certificate: 'Transfer Cert',
+                caste_certificate: 'Caste Cert',
+                income_certificate: 'Income Cert',
+                resident_certificate: 'Resident Cert',
+            };
+            const docEntries = Object.entries(docs);
+            continuePage(20);
+            y3 = sectionHeading('UPLOADED DOCUMENTS', y3 + 2) + 2;
+            if (docEntries.length === 0) {
+                wrapText('No documents uploaded', leftColX, y3 + 3, fullWidth, 9);
+            } else {
+                const docBoxW = (fullWidth - 15) / 4;
+                docEntries.forEach(([type, doc], i) => {
+                    if (i % 4 === 0 && i > 0) y3 += 15;
+                    if (i % 4 === 0) continuePage(15);
+                    const x = leftColX + (i % 4) * (docBoxW + 5);
+                    pdf.setDrawColor(50, 50, 50);
+                    pdf.setLineWidth(0.3);
+                    pdf.rect(x, y3, docBoxW, 9);
+                    pdf.setFont('times', 'bold');
+                    pdf.setFontSize(7.5);
+                    pdf.setTextColor(...NAVY);
+                    const name = documentNames[type] || type.replace(/_/g, ' ');
+                    pdf.text(name.length > 24 ? `${name.substring(0, 22)}…` : name, x + 1, y3 - 1);
+                    if (doc.url.includes('example.com')) {
+                        pdf.setFont('times', 'normal');
+                        pdf.setTextColor(200, 80, 80);
+                        pdf.text('Re-upload Needed', x + 2, y3 + 5.8);
+                    } else if (doc.url.startsWith('http') || doc.url.startsWith('/')) {
+                        pdf.setFontSize(8.5);
+                        pdf.setTextColor(0, 102, 204);
+                        pdf.textWithLink('View Document', x + 2, y3 + 5.8, { url: doc.url });
+                    }
+                    pdf.setTextColor(0, 0, 0);
+                });
+            }
+
+            // ============================================
+            // PAGE 4: TERMS, CONDITIONS, & SIGNATURES
+            // ============================================
+            pdf.addPage();
+            drawPageBorders(pdf);
+
             let page2Y = 25;
-            
+
             // Page Title
             pdf.setTextColor(25, 42, 86);
             pdf.setFont('times', 'bold');
             pdf.setFontSize(16);
             pdf.text('TERMS AND CONDITIONS', pageWidth / 2, page2Y, { align: 'center' });
-            
+
             const p2TitleWidth = pdf.getTextWidth('TERMS AND CONDITIONS');
             pdf.setLineWidth(0.5);
             pdf.line((pageWidth - p2TitleWidth)/2, page2Y + 1.5, (pageWidth + p2TitleWidth)/2, page2Y + 1.5);
-            
+
             page2Y += 15;
-            
+
             // Terms Content
             pdf.setTextColor(0, 0, 0);
             pdf.setFontSize(10);
             pdf.setFont('times', 'bold');
-            
+
             const terms = [
                 { title: '1. Application Submission:', body: 'I hereby declare that all information provided in this application is true and correct to the best of my knowledge and belief.' },
                 { title: '2. Document Verification:', body: 'I understand that all submitted documents will be verified and any false information or tampered documents may result in immediate rejection of the application and cancellation of admission at any stage.' },
@@ -499,69 +626,70 @@ const ApplicationPDFGenerator = ({ formData, application, onPDFGenerated, onCanc
                 { title: '10. Regular Course Attendance:', body: 'For regular courses, a minimum of 75% attendance is strictly mandatory. Failure to meet this requirement will result in being barred from attending the examinations.' },
                 { title: '11. Correspondent Course Requirements:', body: 'For correspondent courses, it is mandatory to appear in all scheduled exams, practicals, internships, and other applicable assessments in a timely manner. Failure to comply will result in being barred from attending the examinations.' }
             ];
-            
-            terms.forEach((term, idx) => {
+
+            terms.forEach((term) => {
                 // Title
                 pdf.setFont('times', 'bold');
                 const titleWidth = pdf.getTextWidth(term.title);
                 pdf.text(term.title, leftColX, page2Y);
-                
+
                 // Body
                 pdf.setFont('times', 'normal');
                 const splitBody = pdf.splitTextToSize(term.body, fullWidth - titleWidth - 2);
                 pdf.text(splitBody, leftColX + titleWidth + 2, page2Y);
-                
+
                 // Calculate height dynamically based on lines
                 const lines = splitBody.length;
                 page2Y += (lines * 4.5) + 5; // Reduced spacing to avoid overlap with signatures
             });
-            
+
             // Declaration Text (to fill extra space before signatures)
             page2Y += 5; // Reduced spacing
             pdf.setFont('times', 'bold');
             pdf.setFontSize(12);
             pdf.text('DECLARATION', leftColX, page2Y);
             page2Y += 5; // Reduced spacing
-            
+
             pdf.setFontSize(10);
             pdf.setFont('times', 'normal');
             const declarationText = "I have carefully read and understood all the above terms and conditions. I hereby declare that the information provided in this admission form is true and complete to the best of my knowledge and belief. My admission may be cancelled at any stage if it is found to be incorrect. I also undertake to abide by all the rules and regulations of the university and college from time to time.";
             const decLines = pdf.splitTextToSize(declarationText, fullWidth);
             pdf.text(decLines, leftColX, page2Y);
-            
+
             // Signatures at the bottom
             const bottomY = pageHeight - 35;
-            
+
             pdf.setFont('times', 'bold');
             pdf.setFontSize(10);
-            
+
             // Left Signature (shifted right slightly for aesthetics)
             const parentSigX = leftColX + 15;
             pdf.text("Signature of Parent / Guardian", parentSigX + 20, bottomY, { align: 'center' });
             pdf.setLineWidth(0.3);
             pdf.setDrawColor(100, 100, 100);
             pdf.line(parentSigX, bottomY - 5, parentSigX + 40, bottomY - 5);
-            
+
             // Center Date
             pdf.text("Date: ___ / ___ / 20__", pageWidth / 2, bottomY, { align: 'center' });
-            
-            // Right Signature
+
+            // Right Signature (the student's signature from the form, when given)
+            if (studentSignature) {
+                let iw = 40;
+                let ih = iw / studentSignature.ratio;
+                if (ih > 14) { ih = 14; iw = ih * studentSignature.ratio; }
+                pdf.addImage(studentSignature.data, 'JPEG', pageWidth - leftColX - 20 - iw / 2, bottomY - 6 - ih, iw, ih);
+            }
             pdf.text("Signature of Applicant", pageWidth - leftColX - 20, bottomY, { align: 'center' });
             pdf.line(pageWidth - leftColX - 40, bottomY - 5, pageWidth - leftColX, bottomY - 5);
-            
+
             const totalPagesCount = pdf.internal.getNumberOfPages();
-            
-            // Remove any extra pages beyond 2
-            while (pdf.internal.getNumberOfPages() > 2) {
-                pdf.deletePage(3);
-            }
-            
+
             // Add footer to all pages
             for (let i = 1; i <= totalPagesCount; i++) {
                 pdf.setPage(i);
                 addFooter(pdf, i, totalPagesCount, pdfContent, pageWidth, pageHeight);
             }
-            
+
             // Return to last page
             pdf.setPage(totalPagesCount);
 
@@ -583,28 +711,37 @@ const ApplicationPDFGenerator = ({ formData, application, onPDFGenerated, onCanc
         }
     };
 
+    // Form values win when filled in; anything the form doesn't carry comes from the saved application
+    const filled = (obj) => Object.fromEntries(Object.entries(obj || {}).filter(([, v]) => v !== '' && v !== null && v !== undefined));
+    const mergeDetails = (saved, form) => ({ ...(saved || {}), ...filled(form) });
+
     const createPDFContent = (formData, application) => {
-        console.log('createPDFContent - formData:', formData);
-        console.log('createPDFContent - application:', application);
-        console.log('createPDFContent - formData.personalDetails:', formData?.personalDetails);
-        console.log('createPDFContent - formData.contactDetails:', formData?.contactDetails);
-        console.log('createPDFContent - formData.documents:', formData?.documents);
-        console.log('createPDFContent - formData.documents keys:', Object.keys(formData?.documents || {}));
-        console.log('createPDFContent - formData.documents count:', Object.keys(formData?.documents || {}).length);
-        
-        // Ensure all data is properly structured with fallbacks
+        const savedContact = application?.contactDetails || {};
+        const formContact = formData?.contactDetails || {};
+        const formQualifications = formData?.academicQualifications;
         return {
             applicationId: application?.applicationId || formData?.applicationId || 'DRAFT',
             session: application?.session || formData?.session || selectedSession || '2024-2025',
-            generatedDate: new Date().toLocaleDateString('en-US', { 
-                year: 'numeric', 
-                month: '2-digit', 
-                day: '2-digit' 
+            generatedDate: new Date().toLocaleDateString('en-US', {
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit'
             }),
-            personalDetails: formData?.personalDetails || {},
-            contactDetails: formData?.contactDetails || {},
-            courseDetails: formData?.courseDetails || {},
-            guardianDetails: formData?.guardianDetails || {},
+            personalDetails: mergeDetails(application?.personalDetails, formData?.personalDetails),
+            contactDetails: {
+                ...mergeDetails(savedContact, formContact),
+                permanentAddress: mergeDetails(savedContact.permanentAddress, formContact.permanentAddress),
+                currentAddress: mergeDetails(savedContact.currentAddress, formContact.currentAddress),
+            },
+            courseDetails: mergeDetails(application?.courseDetails, formData?.courseDetails),
+            guardianDetails: mergeDetails(application?.guardianDetails, formData?.guardianDetails),
+            academicQualifications: Array.isArray(formQualifications) && formQualifications.length
+                ? formQualifications
+                : (application?.academicQualifications || []),
+            undertaking: mergeDetails(application?.undertaking, formData?.undertaking),
+            submitterRole: application?.submitterRole || formData?.submitterRole,
+            agentName: application?.submittedBy?.fullName && application?.submitterRole === 'agent' ? application.submittedBy.fullName : '',
+            referralInfo: application?.referralInfo || formData?.referralInfo || null,
             documents: application?.documents || formData?.documents || {},
             referralCode: formData?.referralCode || null
         };

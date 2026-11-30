@@ -2266,7 +2266,7 @@ router.put('/:id/admission-type', protect, authorize('staff', 'super_admin'), as
             const { missing, missingKisanNumber } = validateDocumentRequirements(application.documents || [], {
                 courseDetails: { admissionType: 'free' },
                 personalDetails: application.personalDetails
-            });
+            }, { admissionLevel: course?.admissionLevel });
             if (missingKisanNumber) {
                 return res.status(400).json({
                     success: false,

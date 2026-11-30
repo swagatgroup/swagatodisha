@@ -2,6 +2,7 @@ const College = require('../models/College');
 const CollegeCourse = require('../models/CollegeCourse');
 const Campus = require('../models/Campus');
 const { asyncHandler } = require('../middleware/errorHandler');
+const { ADMISSION_LEVELS } = require('../config/qualifications');
 
 // @desc    Get all colleges
 // @route   GET /api/admin/colleges
@@ -338,8 +339,13 @@ const createCollegeCourse = asyncHandler(async (req, res) => {
         };
     }) : [];
 
+    if (req.body.admissionLevel && !ADMISSION_LEVELS.includes(req.body.admissionLevel)) {
+        return res.status(400).json({ success: false, message: 'Choose a valid admission level' });
+    }
+
     const course = await CollegeCourse.create({
         college: collegeId,
+        admissionLevel: req.body.admissionLevel || undefined,
         courseName: courseName.trim(),
         courseCode: courseCode ? courseCode.trim() : undefined,
         price: price !== undefined ? parseFloat(price) : 0,
@@ -423,6 +429,15 @@ const updateCollegeCourse = asyncHandler(async (req, res) => {
         isActive: isActive !== undefined ? (isActive === 'true' || isActive === true) : course.isActive,
         updatedBy: req.user._id
     };
+
+    // Admission level: sent by the edit form; '' clears it
+    if (req.body.admissionLevel !== undefined) {
+        if (req.body.admissionLevel && !ADMISSION_LEVELS.includes(req.body.admissionLevel)) {
+            return res.status(400).json({ success: false, message: 'Choose a valid admission level' });
+        }
+        if (req.body.admissionLevel) updateData.admissionLevel = req.body.admissionLevel;
+        else updateData.$unset = { admissionLevel: 1 };
+    }
 
     // Category is validated whenever it is sent (the edit form always sends it); the Active toggle
     // sends only isActive, so it still works on older courses that have no category yet.
@@ -510,7 +525,7 @@ const getPublicColleges = asyncHandler(async (req, res) => {
                 isActive: { $ne: false }
             })
                 .sort({ courseName: 1 })
-                .select('courseName courseCode price isPaidOnly streams category sessions semesters durationYears');
+                .select('courseName courseCode price isPaidOnly streams category sessions semesters durationYears admissionLevel');
 
             const campuses = await Campus.find({
                 college: college._id,
@@ -531,6 +546,7 @@ const getPublicColleges = asyncHandler(async (req, res) => {
                     sessions: c.sessions,
                     semesters: c.semesters,
                     durationYears: c.durationYears,
+                    admissionLevel: c.admissionLevel,
                     streams: c.streams ? c.streams.filter(s => s.isActive).map(s => ({
                         name: s.name,
                         price: s.price,

@@ -9,6 +9,9 @@ const attendanceSchema = new mongoose.Schema({
     checkOutTime: Date,
     checkInSelfieUrl: { type: String, default: '' },
     checkOutSelfieUrl: { type: String, default: '' },
+    // Where the phone/computer was when marking (required for check-in and check-out)
+    checkInLocation: { lat: Number, lng: Number, accuracy: Number },
+    checkOutLocation: { lat: Number, lng: Number, accuracy: Number },
     matchDistance: Number,
     checkOutMatchDistance: Number,
     status: { type: String, enum: ['Present', 'Half-Day', 'Absent'], default: 'Present' },

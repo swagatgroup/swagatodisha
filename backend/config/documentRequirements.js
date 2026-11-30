@@ -111,7 +111,67 @@ const documentRequirements = {
             validation: {
                 required: false
             }
-        }
+        },
+        {
+            key: 'previous_class_marksheet',
+            label: 'Previous Class Marksheet / Certificate',
+            description: 'Marksheet or certificate of the last class passed before Class 10 (e.g. Class 8 or 9)',
+            allowedFormats: ['jpg', 'jpeg', 'png', 'pdf'],
+            maxSize: 10 * 1024 * 1024, // 10MB
+            validation: {
+                required: false
+            }
+        },
+        {
+            key: 'pg_marksheet',
+            label: 'Master\'s Marksheet',
+            description: 'Master\'s degree marksheet',
+            allowedFormats: ['jpg', 'jpeg', 'png', 'pdf'],
+            maxSize: 10 * 1024 * 1024, // 10MB
+            validation: {
+                required: false
+            }
+        },
+        {
+            key: 'pg_certificate',
+            label: 'Master\'s Certificate',
+            description: 'Master\'s degree certificate',
+            allowedFormats: ['jpg', 'jpeg', 'png', 'pdf'],
+            maxSize: 10 * 1024 * 1024, // 10MB
+            validation: {
+                required: false
+            }
+        },
+        {
+            key: 'higher_qualification_certificate',
+            label: 'Higher Qualification Certificate',
+            description: 'Certificate of any qualification after the Master\'s degree (e.g. M.Phil., Ph.D.)',
+            allowedFormats: ['jpg', 'jpeg', 'png', 'pdf'],
+            maxSize: 10 * 1024 * 1024, // 10MB
+            validation: {
+                required: false
+            }
+        },
+        {
+            key: 'disability_certificate',
+            label: 'Disability Certificate',
+            description: 'UDID card or disability certificate issued by the competent medical authority',
+            allowedFormats: ['jpg', 'jpeg', 'png', 'pdf'],
+            maxSize: 10 * 1024 * 1024, // 10MB
+            validation: {
+                required: false
+            }
+        },
+        {
+            key: 'ex_serviceman_certificate',
+            label: 'Ex-Serviceman Certificate',
+            description: 'Discharge certificate, PPO or ex-serviceman ID card; for a ward/dependent, the dependent certificate from the Zilla Sainik Board',
+            allowedFormats: ['jpg', 'jpeg', 'png', 'pdf'],
+            maxSize: 10 * 1024 * 1024, // 10MB
+            validation: {
+                required: false
+            }
+        },
         // PM Kisan / CM Kisan are registration numbers entered on the form, not uploads
     ],
 
@@ -172,6 +232,12 @@ const documentRequirements = {
         'twelfth_certificate',
         'graduation_marksheet',
         'graduation_certificate',
+        'previous_class_marksheet',
+        'pg_marksheet',
+        'pg_certificate',
+        'higher_qualification_certificate',
+        'disability_certificate',
+        'ex_serviceman_certificate',
         'pm_kisan_enrollment',
         'cm_kisan_enrollment'
     ],
@@ -189,7 +255,13 @@ const documentRequirements = {
         twelfth_marksheet: 'Upload 12th standard marksheet if available',
         twelfth_certificate: 'Upload 12th standard certificate if available',
         graduation_marksheet: 'Upload graduation marksheet if available',
-        graduation_certificate: 'Upload graduation certificate if available'
+        graduation_certificate: 'Upload graduation certificate if available',
+        previous_class_marksheet: 'Upload the marksheet or certificate of the last class you passed before Class 10',
+        pg_marksheet: "Upload your Master's degree marksheet",
+        pg_certificate: "Upload your Master's degree certificate",
+        higher_qualification_certificate: "Upload the certificate of your qualification after the Master's degree",
+        disability_certificate: 'Upload your UDID card or disability certificate',
+        ex_serviceman_certificate: 'Upload the discharge certificate, PPO or ex-serviceman ID card (wards/dependents: Zilla Sainik Board dependent certificate)'
     }
 };
 

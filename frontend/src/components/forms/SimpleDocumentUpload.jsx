@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react';
 import { CloudArrowUpIcon, DocumentIcon, XMarkIcon, InformationCircleIcon } from '@heroicons/react/24/outline';
 import api from '../../utils/api';
+import { requiredQualifications, QUALIFICATION_DOCUMENTS } from '../../utils/qualifications';
 
-const SimpleDocumentUpload = ({ onDocumentsChange, initialDocuments = {}, isRequired = true, disabled = false, admissionType = 'paid', category = 'General' }) => {
+const SimpleDocumentUpload = ({ onDocumentsChange, initialDocuments = {}, isRequired = true, disabled = false, admissionType = 'paid', category = 'General', admissionLevel, hasDisability = false, isExServiceman = false }) => {
     const [documents, setDocuments] = useState(initialDocuments);
     const [uploading, setUploading] = useState({});
     const [dragActive, setDragActive] = useState({});
@@ -39,8 +40,21 @@ const SimpleDocumentUpload = ({ onDocumentsChange, initialDocuments = {}, isRequ
         }
 
         // Apply dynamic rules based on admissionType and category
-        const baseRequired = ['passport_photo', 'aadhar_card', 'marksheet_10th', 'tenth_marksheet_certificate'];
+        const baseRequired = ['passport_photo', 'aadhar_card'];
         let requiredForThisStudent = [...baseRequired];
+
+        // Previous qualifications the course needs: one upload per level. Until one is uploaded every
+        // slot of that level shows as required; after that only the uploaded one does.
+        const eitherNote = {};
+        requiredQualifications(admissionLevel).forEach((level) => {
+            const keys = QUALIFICATION_DOCUMENTS[level] || [];
+            const uploaded = keys.filter((k) => documents[k]);
+            requiredForThisStudent.push(...(uploaded.length ? uploaded : keys));
+            if (keys.length > 1) keys.forEach((k) => { eitherNote[k] = 'Upload either the marksheet or the certificate (or both).'; });
+        });
+        // Certificates for what the student declared in Personal Information
+        if (hasDisability) requiredForThisStudent.push('disability_certificate');
+        if (isExServiceman) requiredForThisStudent.push('ex_serviceman_certificate');
 
         if (admissionType === 'free') {
             if (['SC', 'ST'].includes(category)) {
@@ -79,9 +93,16 @@ const SimpleDocumentUpload = ({ onDocumentsChange, initialDocuments = {}, isRequ
                 doc.validation.note = "Upload EITHER PM Kisan OR CM Kisan certificate.";
             }
 
+            const key = doc.id || doc.key;
+            if (eitherNote[key] && isReq) {
+                return { ...doc, isRequired: isReq, validation: { ...(doc.validation || {}), note: eitherNote[key] } };
+            }
             return { ...doc, isRequired: isReq };
         }).filter(doc => {
             const docIdentifier = doc.id || doc.key;
+            // Shown only when the student said Yes in Personal Information
+            if (docIdentifier === 'disability_certificate' && !hasDisability && !documents[docIdentifier]) return false;
+            if (docIdentifier === 'ex_serviceman_certificate' && !isExServiceman && !documents[docIdentifier]) return false;
             // PM/CM Kisan are registration numbers entered on the form, not uploads
             if (['pm_kisan', 'cm_kisan', 'pm_kisan_enrollment', 'cm_kisan_enrollment'].includes(docIdentifier)) {
                 return false;
@@ -190,6 +211,17 @@ const SimpleDocumentUpload = ({ onDocumentsChange, initialDocuments = {}, isRequ
             maxSize: '10MB',
             instructions: 'Upload if you have completed graduation'
         },
+        ...[
+            ['previous_class_marksheet', 'Previous Class Marksheet / Certificate', 'Last class passed before Class 10'],
+            ['pg_marksheet', "Master's Marksheet", "Master's degree marksheet"],
+            ['pg_certificate', "Master's Certificate", "Master's degree certificate"],
+            ['higher_qualification_certificate', 'Higher Qualification Certificate', "Qualification after the Master's degree"],
+            ['disability_certificate', 'Disability Certificate', 'UDID card or disability certificate'],
+            ['ex_serviceman_certificate', 'Ex-Serviceman Certificate', 'Discharge certificate, PPO or ex-serviceman ID card'],
+        ].map(([id, name, description]) => ({
+            id, name, description, isRequired: false,
+            allowedFormats: ['jpg', 'jpeg', 'png', 'pdf'], maxSize: '10MB', instructions: description,
+        })),
         {
             id: 'pm_kisan',
             name: 'PM Kisan Enrollment',

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { ADMISSION_LEVELS } from '../../utils/qualifications';
 import api from '../../utils/api';
 import { showSuccessToast, showErrorToast } from '../../utils/sweetAlert';
 
@@ -31,6 +32,7 @@ const InstituteCourseManagement = () => {
         price: 0,
         isPaidOnly: false,
         category: '',
+        admissionLevel: '',
         sessions: [],
         semesters: '',
         durationYears: '',
@@ -217,7 +219,7 @@ const InstituteCourseManagement = () => {
                 );
                 setShowCourseForm(false);
                 setEditingCourse(null);
-                setCourseFormData({ courseName: '', price: 0, isPaidOnly: false, category: '', sessions: [], semesters: '', durationYears: '', seatType: 'UNLIMITED', seatLimit: '', streams: [], isActive: true });
+                setCourseFormData({ courseName: '', price: 0, isPaidOnly: false, category: '', admissionLevel: '', sessions: [], semesters: '', durationYears: '', seatType: 'UNLIMITED', seatLimit: '', streams: [], isActive: true });
                 setNewStream('');
                 setNewSession('');
                 fetchCourses(selectedCollege._id);
@@ -250,6 +252,7 @@ const InstituteCourseManagement = () => {
             price: course.price || 0,
             isPaidOnly: course.isPaidOnly || false,
             category: course.category || '', // older courses have none; the admin picks it on save
+            admissionLevel: course.admissionLevel || '',
             sessions: course.sessions || [],
             semesters: course.semesters || '',
             durationYears: course.durationYears || '',
@@ -590,6 +593,24 @@ const InstituteCourseManagement = () => {
                                         <option value="BOARD">BOARD</option>
                                         <option value="UNIVERSITY">UNIVERSITY</option>
                                     </select>
+                                </div>
+                                <div>
+                                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">
+                                        Admission level *
+                                    </label>
+                                    <select
+                                        value={courseFormData.admissionLevel || ''}
+                                        onChange={(e) => setCourseFormData(prev => ({ ...prev, admissionLevel: e.target.value }))}
+                                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent dark:bg-gray-700 dark:text-white"
+                                        required
+                                    >
+                                        <option value="">Select the level of this course</option>
+                                        {ADMISSION_LEVELS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
+                                    </select>
+                                    <p className="text-xs text-gray-500 dark:text-gray-300 mt-1">
+                                        {ADMISSION_LEVELS.find((l) => l.value === courseFormData.admissionLevel)?.help
+                                            || 'Decides which previous qualifications (marks and certificates) students must enter on the application form.'}
+                                    </p>
                                 </div>
                                 {courseFormData.category === 'BOARD' && (
                                     <div>
@@ -1033,7 +1054,7 @@ const InstituteCourseManagement = () => {
                                 onClick={() => {
                                     setShowCourseForm(true);
                                     setEditingCourse(null);
-                                    setCourseFormData({ courseName: '', category: '', sessions: [], semesters: '', durationYears: '', seatType: 'UNLIMITED', seatLimit: '', streams: [], isActive: true });
+                                    setCourseFormData({ courseName: '', category: '', admissionLevel: '', sessions: [], semesters: '', durationYears: '', seatType: 'UNLIMITED', seatLimit: '', streams: [], isActive: true });
                                     setNewStream('');
                                     setNewSession('');
                                 }}
@@ -1080,6 +1101,8 @@ const InstituteCourseManagement = () => {
                                                 </p>
                                             )}
                                             <p className="text-sm text-gray-500 dark:text-gray-300 mt-1">
+                                                Level: {ADMISSION_LEVELS.find((l) => l.value === course.admissionLevel)?.label || 'Not set'}
+                                                {' · '}
                                                 Duration: {course.durationYears ? `${course.durationYears} year${course.durationYears > 1 ? 's' : ''}` : 'Not set'}
                                                 {' · '}
                                                 Seats: {course.seatType === 'LIMITED' ? `${course.seatLimit} per batch` : 'Unlimited'}

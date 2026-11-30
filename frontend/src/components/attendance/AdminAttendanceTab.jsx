@@ -2,6 +2,23 @@ import { useCallback, useEffect, useState } from 'react';
 import Swal from 'sweetalert2';
 import api from '../../utils/api';
 import { fmtDate, fmtTime, hoursBetween, STATUS_STYLE } from './StaffAttendanceTab';
+import { mapLink } from '../../utils/geo';
+
+// "In"/"Out" links to the spot on Google Maps where attendance was marked
+const LocationLinks = ({ record }) => {
+    const spots = [['In', record?.checkInLocation], ['Out', record?.checkOutLocation]].filter(([, loc]) => mapLink(loc));
+    if (!spots.length) return <span className="text-xs text-gray-500">—</span>;
+    return (
+        <div className="flex flex-col gap-0.5">
+            {spots.map(([label, loc]) => (
+                <a key={label} href={mapLink(loc)} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap text-xs font-semibold text-[#0E1A3D] underline underline-offset-2 dark:text-[#60A5FA]"
+                    title={`${loc.lat}, ${loc.lng}`}>
+                    {label}: map{Number.isFinite(loc.accuracy) ? ` (±${loc.accuracy} m)` : ''}
+                </a>
+            ))}
+        </div>
+    );
+};
 
 const istToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
 const card = 'rounded-xl border border-[#0E1A3D]/10 bg-white p-5 shadow-sm dark:border-white/10 dark:bg-[#122048]';
@@ -11,7 +28,7 @@ const inputCls = 'rounded-md border border-gray-300 px-3 py-1.5 text-sm dark:bor
 const istIso = (date, hhmm) => (hhmm ? new Date(`${date}T${hhmm}:00+05:30`).toISOString() : undefined);
 const toHHMM = (iso) => (iso ? new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' }).format(new Date(iso)) : '');
 
-// Super admin: monthly summary, daily attendance with selfies, manual corrections, and Face ID management
+// Super admin: monthly summary, daily attendance with selfies and location, manual corrections, and Face ID management
 const AdminAttendanceTab = () => {
     const [section, setSection] = useState('summary');
     const [logFilter, setLogFilter] = useState(null); // { userId, from, to } when opened from the summary
@@ -38,12 +55,10 @@ const AdminAttendanceTab = () => {
 };
 
 const currentMonth = () => istToday().slice(0, 7);
-const ROLE_LABEL = { staff: 'Staff', agent: 'Agent' };
 
-// Days present / half-day / absent / not marked for every staff member and agent in one month
+// Days present / half-day / absent / not marked for every staff member in one month
 const MonthlySummary = ({ onOpen }) => {
     const [month, setMonth] = useState(currentMonth);
-    const [role, setRole] = useState('');
     const [query, setQuery] = useState('');
     const [summary, setSummary] = useState(null);
 
@@ -57,20 +72,13 @@ const MonthlySummary = ({ onOpen }) => {
     }, [month]);
 
     const q = query.trim().toLowerCase();
-    const rows = (summary?.data || []).filter((p) => (!role || p.role === role) && (!q || `${p.name} ${p.email}`.toLowerCase().includes(q)));
+    const rows = (summary?.data || []).filter((p) => (!q || `${p.name} ${p.email}`.toLowerCase().includes(q)));
 
     return (
         <section className={card}>
             <div className="flex flex-wrap items-end gap-3">
                 <label className="text-xs text-gray-500 dark:text-gray-300">Month<br />
                     <input type="month" value={month} max={currentMonth()} onChange={(e) => setMonth(e.target.value || currentMonth())} className={inputCls} />
-                </label>
-                <label className="text-xs text-gray-500 dark:text-gray-300">Show<br />
-                    <select value={role} onChange={(e) => setRole(e.target.value)} className={inputCls}>
-                        <option value="">Staff and agents</option>
-                        <option value="staff">Staff only</option>
-                        <option value="agent">Agents only</option>
-                    </select>
                 </label>
                 <label className="text-xs text-gray-500 dark:text-gray-300">Search<br />
                     <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Name or email" className={inputCls} />
@@ -84,13 +92,13 @@ const MonthlySummary = ({ onOpen }) => {
             )}
 
             {!summary ? <p className="py-6 text-center text-sm text-gray-500">Loading…</p> : rows.length === 0 ? (
-                <p className="py-6 text-center text-sm text-gray-500">No staff or agents match.</p>
+                <p className="py-6 text-center text-sm text-gray-500">No staff match.</p>
             ) : (
                 <div className="mt-4 overflow-x-auto">
                     <table className="min-w-full text-left text-sm">
                         <thead className="text-xs uppercase text-gray-500 dark:text-gray-400">
                             <tr>
-                                <th className="py-2 pr-4">Name</th><th className="py-2 pr-4">Role</th>
+                                <th className="py-2 pr-4">Name</th>
                                 <th className="py-2 pr-4">Present</th><th className="py-2 pr-4">Half-day</th>
                                 <th className="py-2 pr-4">Absent</th><th className="py-2 pr-4">Not marked</th>
                                 <th className="py-2 pr-4">Attended</th><th className="py-2" />
@@ -100,7 +108,6 @@ const MonthlySummary = ({ onOpen }) => {
                             {rows.map((p) => (
                                 <tr key={p.id} className="text-gray-800 dark:text-gray-100">
                                     <td className="py-2 pr-4 font-medium">{p.name}<span className="block text-xs font-normal text-gray-500">{p.employeeId || p.email}</span></td>
-                                    <td className="py-2 pr-4">{ROLE_LABEL[p.role]}</td>
                                     <td className="py-2 pr-4 font-semibold text-green-700 dark:text-green-400">{p.present}</td>
                                     <td className="py-2 pr-4 text-amber-700 dark:text-amber-300">{p.halfDay}</td>
                                     <td className="py-2 pr-4 text-red-700 dark:text-red-400">{p.absent}</td>
@@ -187,12 +194,8 @@ const AttendanceReport = ({ initial }) => {
                 <label className="text-xs text-gray-500 dark:text-gray-300">To<br /><input type="date" value={to} min={from} max={istToday()} onChange={(e) => setTo(e.target.value)} className={inputCls} /></label>
                 <label className="text-xs text-gray-500 dark:text-gray-300">Person<br />
                     <select value={staffId} onChange={(e) => setStaffId(e.target.value)} className={inputCls}>
-                        <option value="">All staff and agents</option>
-                        {['staff', 'agent'].map((role) => (
-                            <optgroup key={role} label={role === 'staff' ? 'Staff' : 'Agents'}>
-                                {staff.filter((s) => s.role === role).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                            </optgroup>
-                        ))}
+                        <option value="">All staff</option>
+                        {staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                     </select>
                 </label>
                 <button type="button" onClick={() => { setFrom(istToday()); setTo(istToday()); }} className="rounded-full border border-gray-300 px-4 py-1.5 text-sm font-semibold text-gray-700 dark:border-gray-600 dark:text-gray-200">Today</button>
@@ -200,7 +203,7 @@ const AttendanceReport = ({ initial }) => {
 
             {singleDay && report && (
                 <p className="mt-4 text-sm text-gray-600 dark:text-gray-300">
-                    {fmtDate(from)}: <b>{present}</b> present · <b>{half}</b> half-day · <b>{rows.length - present - half}</b> absent or not checked in, out of {rows.length} staff and agents
+                    {fmtDate(from)}: <b>{present}</b> present · <b>{half}</b> half-day · <b>{rows.length - present - half}</b> absent or not checked in, out of {rows.length} staff
                 </p>
             )}
 
@@ -213,7 +216,7 @@ const AttendanceReport = ({ initial }) => {
                             <tr>
                                 <th className="py-2 pr-4">Name</th>{!singleDay && <th className="py-2 pr-4">Date</th>}
                                 <th className="py-2 pr-4">In</th><th className="py-2 pr-4">Out</th><th className="py-2 pr-4">Hours</th>
-                                <th className="py-2 pr-4">Status</th><th className="py-2 pr-4">Photos</th><th className="py-2" />
+                                <th className="py-2 pr-4">Status</th><th className="py-2 pr-4">Photos</th><th className="py-2 pr-4">Location</th><th className="py-2" />
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
@@ -241,6 +244,7 @@ const AttendanceReport = ({ initial }) => {
                                                 {typeof r?.matchDistance === 'number' && <span className="self-center text-[11px] text-gray-400" title="Face match score (lower is closer)">{r.matchDistance}</span>}
                                             </div>
                                         </td>
+                                        <td className="py-2 pr-4"><LocationLinks record={r} /></td>
                                         <td className="py-2"><button type="button" onClick={() => edit(row)} className="text-xs font-semibold text-[#0E1A3D] underline underline-offset-2 dark:text-[#60A5FA]">Edit</button></td>
                                     </tr>
                                 );
