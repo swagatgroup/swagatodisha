@@ -1076,9 +1076,12 @@ router.get('/rejection-reasons', protect, authorize('staff', 'super_admin'), asy
 router.get('/session-rollover', protect, requirePower('sessions'), async (req, res) => {
     try {
         const SessionRollover = require('../models/SessionRollover');
-        const { getCurrentSession } = require('../utils/sessionRollover');
-        const runs = await SessionRollover.find().sort({ createdAt: -1 }).limit(10).lean();
-        res.json({ success: true, data: { currentSession: getCurrentSession(), runs } });
+        const { getCurrentSession, previewSessionRollover } = require('../utils/sessionRollover');
+        const [runs, preview] = await Promise.all([
+            SessionRollover.find().sort({ createdAt: -1 }).limit(10).lean(),
+            previewSessionRollover()
+        ]);
+        res.json({ success: true, data: { currentSession: getCurrentSession(), runs, preview } });
     } catch (error) {
         console.error('Session rollover status error:', error);
         res.status(500).json({ success: false, message: 'Failed to load session rollover status' });
@@ -1089,7 +1092,11 @@ router.post('/session-rollover', protect, requirePower('sessions'), async (req, 
     try {
         const { runSessionRollover } = require('../utils/sessionRollover');
         const run = await runSessionRollover({ trigger: 'manual', runBy: req.user._id });
-        res.json({ success: true, message: `Session rollover to ${run.session} finished`, data: run });
+        res.json({
+            success: true,
+            message: run.skipped ? 'No students are due to move up yet' : `Session rollover to ${run.session} finished`,
+            data: run
+        });
     } catch (error) {
         if (error.code === 'ROLLOVER_RUNNING') return res.status(409).json({ success: false, message: error.message });
         console.error('Session rollover error:', error);

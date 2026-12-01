@@ -2,8 +2,12 @@ import { useState, useEffect } from 'react';
 import api from '../../utils/api';
 import { showSuccess, showError } from '../../utils/sweetAlert';
 import PasswordInput from '../auth/PasswordInput';
+import { useAuth } from '../../contexts/AuthContext';
 
 const CreateAgentModal = ({ isOpen, onClose, onSuccess }) => {
+    const { user } = useAuth();
+    // Staff only see agents assigned to them, so a blank choice assigns the agent to the staff member creating it
+    const isStaffUser = user?.role === 'staff';
     const [formData, setFormData] = useState({
         fullName: '',
         email: '',
@@ -75,6 +79,8 @@ const CreateAgentModal = ({ isOpen, onClose, onSuccess }) => {
 
         if (!formData.fullName.trim()) {
             newErrors.fullName = 'Full name is required';
+        } else if (!/^[a-zA-Z\s]+$/.test(formData.fullName.trim())) {
+            newErrors.fullName = 'Full name can only contain letters and spaces';
         }
 
         if (!formData.email.trim()) {
@@ -112,7 +118,15 @@ const CreateAgentModal = ({ isOpen, onClose, onSuccess }) => {
 
         setLoading(true);
         try {
-            const submitData = formData;
+            // Blank selects must not be sent as '' (the server can't store '' as a staff id / gender / date)
+            const submitData = {
+                ...formData,
+                fullName: formData.fullName.trim(),
+                email: formData.email.trim().toLowerCase(),
+                phoneNumber: formData.phoneNumber.trim(),
+                assignedStaff: formData.assignedStaff || undefined,
+                dateOfBirth: formData.dateOfBirth || undefined
+            };
             const response = await api.post('/api/admin/agents', submitData);
 
             if (response.data.success) {
@@ -291,7 +305,7 @@ const CreateAgentModal = ({ isOpen, onClose, onSuccess }) => {
                                 onChange={handleInputChange}
                                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#0E1A3D] focus:border-transparent"
                             >
-                                <option value="">Select Staff Member</option>
+                                <option value="">{isStaffUser ? 'Assign to me' : 'Not assigned'}</option>
                                 {staffList.map(staff => (
                                     <option key={staff._id} value={staff._id}>
                                         {staff.firstName} {staff.lastName} - {staff.department} ({staff.employeeId})

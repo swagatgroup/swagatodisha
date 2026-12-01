@@ -999,23 +999,62 @@ const StudentManagement = ({ initialFilter = 'all', listType: listTypeProp = 'ma
     // The backend only moves students not yet in the current session, so running it twice is harmless.
     const handleSessionRollover = async () => {
         try {
+            showLoading('Checking students...');
             const statusRes = await api.get('/api/admin/students/session-rollover');
-            const { currentSession, runs = [] } = statusRes.data?.data || {};
+            closeLoading();
+            const { currentSession, runs = [], preview = {} } = statusRes.data?.data || {};
             const lastRun = runs[0];
+            const sessionLabel = `${currentSession}-${String(currentSession + 1).slice(-2)}`;
+            const nextDate = preview.nextRollover
+                ? new Date(`${preview.nextRollover}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
+                : '1 March';
+            const esc = (s) => String(s).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+            // Students on courses with no duration can never move up or complete: say so before 1 March
+            const durationWarning = preview.activeNoDuration
+                ? `<div style="text-align:left;margin-top:12px;padding:10px;border-radius:8px;background:#fef3c7;color:#92400e;font-size:13px">`
+                    + `<b>${preview.activeNoDuration} active student(s)</b> are on courses with no duration set, so the rollover cannot move them up. `
+                    + `Set the duration (years) in Institute &amp; Course Management:<br/>`
+                    + (preview.coursesNoDuration || []).slice(0, 6).map(c => `• ${esc(c.course)} (${c.students})`).join('<br/>')
+                    + ((preview.coursesNoDuration || []).length > 6 ? `<br/>…and ${preview.coursesNoDuration.length - 6} more` : '')
+                    + `</div>`
+                : '';
+            const lastRunLine = lastRun ? `<br/><small>Last run: ${new Date(lastRun.createdAt).toLocaleString('en-IN')} (${lastRun.status})</small>` : '';
+
+            // Nothing due: explain instead of offering a run that would change nothing
+            if (!preview.due) {
+                await Swal.fire({
+                    title: 'No rollover needed yet',
+                    html: `All <b>${preview.activeStudents || 0}</b> active students are already in session <b>${sessionLabel}</b>.<br/>`
+                        + `The next rollover runs automatically on <b>${nextDate}</b>.`
+                        + (preview.dueNoDuration ? `<br/>${preview.dueNoDuration} student(s) are behind but their course has no duration set.` : '')
+                        + (preview.dueStale ? `<br/>${preview.dueStale} student(s) have a registration date older than their course length; check them manually.` : '')
+                        + durationWarning + lastRunLine,
+                    icon: 'info',
+                    confirmButtonText: 'OK',
+                    confirmButtonColor: '#0E1A3D'
+                });
+                return;
+            }
+
             const confirm = await Swal.fire({
                 title: 'Run Session Rollover?',
-                html: `Current session: <b>${currentSession}-${String(currentSession + 1).slice(-2)}</b> (sessions start 1 March).<br/>`
-                    + 'Active students from earlier sessions move up one year; final-year students are marked Completed. '
+                html: `Current session: <b>${sessionLabel}</b> (sessions start 1 March).<br/>`
+                    + `<b>${preview.due}</b> active student(s) from earlier sessions will move up one year; final-year students are marked Completed. `
                     + 'Discontinued students are skipped.'
-                    + (lastRun ? `<br/><br/><small>Last run: ${new Date(lastRun.createdAt).toLocaleString('en-IN')} (${lastRun.status})</small>` : ''),
+                    + durationWarning + lastRunLine,
                 icon: 'question',
                 showCancelButton: true,
-                confirmButtonText: 'Run Rollover'
+                confirmButtonText: 'Run Rollover',
+                confirmButtonColor: '#0E1A3D'
             });
             if (!confirm.isConfirmed) return;
             showLoading('Running session rollover...');
             const response = await api.post('/api/admin/students/session-rollover');
             closeLoading();
+            if (response.data?.data?.skipped) {
+                showSuccess(`No students needed to move up. The next rollover runs on ${nextDate}.`);
+                return;
+            }
             const c = response.data?.data?.counts || {};
             showSuccess(`Promoted: ${c.promoted || 0}, Completed: ${c.completed || 0}, Discontinued (skipped): ${c.skippedDiscontinued || 0}`
                 + (c.skippedNoDuration ? `, No course duration set (skipped): ${c.skippedNoDuration}` : '')

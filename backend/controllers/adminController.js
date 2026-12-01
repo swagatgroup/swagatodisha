@@ -7,7 +7,6 @@ const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { sendEmail } = require('../utils/notificationService');
 const { uploadToCloudinary } = require('../utils/cloudinary');
-const { mockStaff, mockAgents } = require('./mockData');
 const { getSessionDateRange, getCurrentSession } = require('../utils/sessionHelper');
 const { logDeleteAttempt, logDeleteResult } = require('../utils/auditLogger');
 const { hasPower, POWER_KEYS } = require('../config/seniorPowers');
@@ -527,98 +526,63 @@ exports.getAllAgents = async (req, res) => {
         } = req.query;
 
         // Try to use database first
-        try {
-            // Build filter query
-            const filter = { role: 'agent' };
+        // Build filter query
+        const filter = { role: 'agent' };
 
-            // Staff can only see agents assigned to them
-            if (req.user.role === 'staff') {
-                filter.assignedStaff = req.user._id;
-            }
-
-            if (search) {
-                filter.$or = [
-                    { fullName: { $regex: search, $options: 'i' } },
-                    { email: { $regex: search, $options: 'i' } },
-                    { referralCode: { $regex: search, $options: 'i' } }
-                ];
-            }
-
-            if (isActive !== undefined) filter.isActive = isActive === 'true';
-
-            console.log('Filter query:', filter);
-
-            // Build sort object
-            const sort = {};
-            sort[sortBy] = sortOrder === 'desc' ? -1 : 1;
-
-            const skip = (parseInt(page) - 1) * parseInt(limit);
-
-            console.log('About to query User collection for agents...');
-            const agents = await User.find(filter)
-                .select('-password')
-                .populate('assignedStaff', 'firstName lastName email department designation employeeId')
-                .sort(sort)
-                .skip(skip)
-                .limit(parseInt(limit));
-
-            console.log('Found agents:', agents.length);
-
-            const total = await User.countDocuments(filter);
-            console.log('Total agents count:', total);
-
-            res.json({
-                success: true,
-                data: {
-                    agents,
-                    pagination: {
-                        current: parseInt(page),
-                        total: Math.ceil(total / limit),
-                        totalItems: total,
-                        hasNext: skip + agents.length < total,
-                        hasPrev: page > 1
-                    }
-                }
-            });
-        } catch (dbError) {
-            console.log('Database error, using mock data:', dbError.message);
-
-            // Use mock data as fallback
-            let filteredAgents = [...mockAgents];
-
-            // Apply search filter
-            if (search) {
-                const searchLower = search.toLowerCase();
-                filteredAgents = filteredAgents.filter(agent =>
-                    agent.fullName.toLowerCase().includes(searchLower) ||
-                    agent.email.toLowerCase().includes(searchLower) ||
-                    agent.referralCode.toLowerCase().includes(searchLower)
-                );
-            }
-
-            // Apply active filter
-            if (isActive !== undefined) {
-                filteredAgents = filteredAgents.filter(agent => agent.isActive === (isActive === 'true'));
-            }
-
-            // Apply pagination
-            const skip = (parseInt(page) - 1) * parseInt(limit);
-            const paginatedAgents = filteredAgents.slice(skip, skip + parseInt(limit));
-
-            res.json({
-                success: true,
-                data: {
-                    agents: paginatedAgents,
-                    pagination: {
-                        current: parseInt(page),
-                        total: Math.ceil(filteredAgents.length / limit),
-                        totalItems: filteredAgents.length,
-                        hasNext: skip + paginatedAgents.length < filteredAgents.length,
-                        hasPrev: page > 1
-                    }
-                }
-            });
+        // Staff can only see agents assigned to them
+        if (req.user.role === 'staff') {
+            filter.assignedStaff = req.user._id;
         }
+
+        if (search) {
+            filter.$or = [
+                { fullName: { $regex: search, $options: 'i' } },
+                { email: { $regex: search, $options: 'i' } },
+                { referralCode: { $regex: search, $options: 'i' } }
+            ];
+        }
+
+        if (isActive !== undefined) filter.isActive = isActive === 'true';
+
+        console.log('Filter query:', filter);
+
+        // Build sort object
+        const sort = {};
+        sort[sortBy] = sortOrder === 'desc' ? -1 : 1;
+
+        const skip = (parseInt(page) - 1) * parseInt(limit);
+
+        console.log('About to query User collection for agents...');
+        const agents = await User.find(filter)
+            .select('-password')
+            .populate('assignedStaff', 'firstName lastName email department designation employeeId')
+            .sort(sort)
+            .skip(skip)
+            .limit(parseInt(limit));
+
+        console.log('Found agents:', agents.length);
+
+        const total = await User.countDocuments(filter);
+        console.log('Total agents count:', total);
+
+        // Referrals column: same match as the agent's "View Students" list
+        const referralCounts = await Promise.all(agents.map(a => StudentApplication.countDocuments({
+            $or: [{ submittedBy: a._id }, { assignedAgent: a._id }, { 'referralInfo.referredBy': a._id }]
+        })));
+
+        res.json({
+            success: true,
+            data: {
+                agents: agents.map((a, i) => ({ ...a.toJSON(), totalReferrals: referralCounts[i] })),
+                pagination: {
+                    current: parseInt(page),
+                    total: Math.ceil(total / limit),
+                    totalItems: total,
+                    hasNext: skip + agents.length < total,
+                    hasPrev: page > 1
+                }
+            }
+        });
     } catch (error) {
         console.error('Error getting agents:', error);
         console.error('Error stack:', error.stack);
@@ -634,31 +598,40 @@ exports.createAgent = async (req, res) => {
     try {
         console.log('Creating agent with data:', req.body);
 
-        const {
-            fullName,
-            email,
-            phoneNumber,
-            assignedStaff,
-            address,
-            dateOfBirth,
-            gender
-        } = req.body;
+        const { fullName, address } = req.body;
+        // Normalise form values: blank selects arrive as '' and must not reach ObjectId/enum/Date fields
+        const email = String(req.body.email || '').trim().toLowerCase();
+        const phoneNumber = String(req.body.phoneNumber || '').replace(/\s+/g, '');
+        const gender = req.body.gender || undefined;
+        const dateOfBirth = req.body.dateOfBirth || null;
+        // Left blank by staff = the agent is theirs (staff only see agents assigned to them)
+        let assignedStaff = req.body.assignedStaff || null;
+        if (!assignedStaff && req.user.role === 'staff') assignedStaff = req.user._id;
 
         // Auto-generate password if not provided
         const password = req.body.password || crypto.randomBytes(6).toString('hex'); // 12 characters
 
-        // Check if agent already exists
-        const existingAgent = await User.findOne({ email });
-        if (existingAgent) {
+        // Email and phone are unique across all students and agents
+        const existingEmail = await User.findOne({ email }).select('role');
+        if (existingEmail) {
             return res.status(400).json({
                 success: false,
-                message: 'Agent with this email already exists'
+                message: `This email is already registered to ${existingEmail.role === 'agent' ? 'another agent' : `a ${existingEmail.role} account`}`
             });
+        }
+        if (phoneNumber) {
+            const existingPhone = await User.findOne({ phoneNumber }).select('role');
+            if (existingPhone) {
+                return res.status(400).json({
+                    success: false,
+                    message: `This phone number is already registered to ${existingPhone.role === 'agent' ? 'another agent' : `a ${existingPhone.role} account`}`
+                });
+            }
         }
 
         // Validate assigned staff if provided
         if (assignedStaff) {
-            const staff = await Admin.findById(assignedStaff);
+            const staff = require('mongoose').isValidObjectId(assignedStaff) ? await Admin.findById(assignedStaff) : null;
             if (!staff || staff.role !== 'staff') {
                 return res.status(400).json({
                     success: false,
@@ -682,11 +655,7 @@ exports.createAgent = async (req, res) => {
             createdBy: req.user._id
         });
 
-        console.log('Generating referral code...');
-        // Generate referral code
-        agent.referralCode = agent.generateReferralCode();
-        console.log('Generated referral code:', agent.referralCode);
-
+        // Referral code is generated in User's pre-save hook, which checks it is unique
         console.log('Saving agent to database...');
         await agent.save();
         console.log('Agent saved successfully with referral code:', agent.referralCode);
@@ -717,6 +686,16 @@ exports.createAgent = async (req, res) => {
             stack: error.stack,
             errors: error.errors
         });
+        // Bad input is the user's to fix: say exactly what is wrong instead of a generic server error
+        if (error.name === 'ValidationError' || error.name === 'CastError') {
+            const messages = error.errors ? Object.values(error.errors).map(e => e.message) : [error.message];
+            return res.status(400).json({ success: false, message: messages.join('. ') });
+        }
+        if (error.code === 11000) {
+            const field = Object.keys(error.keyPattern || error.keyValue || {})[0] || 'value';
+            const label = { email: 'email', phoneNumber: 'phone number', referralCode: 'referral code' }[field] || field;
+            return res.status(400).json({ success: false, message: `This ${label} is already registered to another account` });
+        }
         res.status(500).json({
             success: false,
             message: 'Server error while creating agent',
@@ -783,8 +762,8 @@ exports.deleteAgent = async (req, res) => {
             metadata: { userType: 'agent' }
         });
 
-        const agent = await User.findById(agentId);
-        if (!agent) {
+        const agent = require('mongoose').isValidObjectId(agentId) ? await User.findById(agentId) : null;
+        if (!agent || agent.role !== 'agent') {
             // Log failed result
             if (auditLogId) {
                 await logDeleteResult(auditLogId, {
@@ -796,6 +775,23 @@ exports.deleteAgent = async (req, res) => {
             return res.status(404).json({
                 success: false,
                 message: 'Agent not found'
+            });
+        }
+
+        // Applications keep their link to the agent for history, but they would show "no agent" afterwards:
+        // the person deleting must confirm that first (frontend resends with ?force=true)
+        const linkedApplications = await StudentApplication.countDocuments({
+            $or: [{ submittedBy: agent._id }, { assignedAgent: agent._id }, { 'referralInfo.referredBy': agent._id }]
+        });
+        if (linkedApplications > 0 && req.query.force !== 'true') {
+            if (auditLogId) {
+                await logDeleteResult(auditLogId, { success: false, message: 'Needs confirmation: agent has student applications', statusCode: 409 });
+            }
+            return res.status(409).json({
+                success: false,
+                code: 'AGENT_HAS_STUDENTS',
+                linkedApplications,
+                message: `${agent.fullName} has ${linkedApplications} student application(s). They will stay, but will no longer show an agent.`
             });
         }
 
@@ -857,106 +853,58 @@ exports.getAllStaff = async (req, res) => {
             sortOrder = 'desc'
         } = req.query;
 
-        // Try to use database first
-        try {
-            // Build filter query
-            const filter = {};
+        // No mock fallback: fake staff have fake ids that break edit/delete/assignment
+        // Build filter query
+        const filter = {};
 
-            if (search) {
-                filter.$or = [
-                    { firstName: { $regex: search, $options: 'i' } },
-                    { lastName: { $regex: search, $options: 'i' } },
-                    { email: { $regex: search, $options: 'i' } },
-                    { employeeId: { $regex: search, $options: 'i' } },
-                    { department: { $regex: search, $options: 'i' } },
-                    { designation: { $regex: search, $options: 'i' } }
-                ];
-            }
-
-            if (role) filter.role = role;
-            if (isActive !== undefined) filter.isActive = isActive === 'true';
-
-            console.log('Filter query:', filter);
-
-            // Build sort object
-            const sort = {};
-            sort[sortBy] = sortOrder === 'desc' ? -1 : 1;
-
-            const skip = (parseInt(page) - 1) * parseInt(limit);
-
-            console.log('About to query Admin collection...');
-            const staff = await Admin.find(filter)
-                .select('-password')
-                .populate('assignedAgents', 'fullName email referralCode')
-                .sort(sort)
-                .skip(skip)
-                .limit(parseInt(limit));
-
-            console.log('Found staff:', staff.length);
-
-            const total = await Admin.countDocuments(filter);
-            console.log('Total staff count:', total);
-
-            res.json({
-                success: true,
-                data: {
-                    staff,
-                    pagination: {
-                        current: parseInt(page),
-                        total: Math.ceil(total / limit),
-                        totalItems: total,
-                        hasNext: skip + staff.length < total,
-                        hasPrev: page > 1
-                    }
-                }
-            });
-        } catch (dbError) {
-            console.log('Database error, using mock data:', dbError.message);
-
-            // Use mock data as fallback
-            let filteredStaff = [...mockStaff];
-
-            // Apply search filter
-            if (search) {
-                const searchLower = search.toLowerCase();
-                filteredStaff = filteredStaff.filter(staff =>
-                    staff.firstName.toLowerCase().includes(searchLower) ||
-                    staff.lastName.toLowerCase().includes(searchLower) ||
-                    staff.email.toLowerCase().includes(searchLower) ||
-                    staff.employeeId.toLowerCase().includes(searchLower) ||
-                    staff.department.toLowerCase().includes(searchLower) ||
-                    staff.designation.toLowerCase().includes(searchLower)
-                );
-            }
-
-            // Apply role filter
-            if (role) {
-                filteredStaff = filteredStaff.filter(staff => staff.role === role);
-            }
-
-            // Apply active filter
-            if (isActive !== undefined) {
-                filteredStaff = filteredStaff.filter(staff => staff.isActive === (isActive === 'true'));
-            }
-
-            // Apply pagination
-            const skip = (parseInt(page) - 1) * parseInt(limit);
-            const paginatedStaff = filteredStaff.slice(skip, skip + parseInt(limit));
-
-            res.json({
-                success: true,
-                data: {
-                    staff: paginatedStaff,
-                    pagination: {
-                        current: parseInt(page),
-                        total: Math.ceil(filteredStaff.length / limit),
-                        totalItems: filteredStaff.length,
-                        hasNext: skip + paginatedStaff.length < filteredStaff.length,
-                        hasPrev: page > 1
-                    }
-                }
-            });
+        if (search) {
+            filter.$or = [
+                { firstName: { $regex: search, $options: 'i' } },
+                { lastName: { $regex: search, $options: 'i' } },
+                { email: { $regex: search, $options: 'i' } },
+                { employeeId: { $regex: search, $options: 'i' } },
+                { department: { $regex: search, $options: 'i' } },
+                { designation: { $regex: search, $options: 'i' } }
+            ];
         }
+
+        if (role) filter.role = role;
+        if (isActive !== undefined) filter.isActive = isActive === 'true';
+
+        console.log('Filter query:', filter);
+
+        // Build sort object
+        const sort = {};
+        sort[sortBy] = sortOrder === 'desc' ? -1 : 1;
+
+        const skip = (parseInt(page) - 1) * parseInt(limit);
+
+        console.log('About to query Admin collection...');
+        const staff = await Admin.find(filter)
+            .select('-password')
+            .populate('assignedAgents', 'fullName email referralCode')
+            .sort(sort)
+            .skip(skip)
+            .limit(parseInt(limit));
+
+        console.log('Found staff:', staff.length);
+
+        const total = await Admin.countDocuments(filter);
+        console.log('Total staff count:', total);
+
+        res.json({
+            success: true,
+            data: {
+                staff,
+                pagination: {
+                    current: parseInt(page),
+                    total: Math.ceil(total / limit),
+                    totalItems: total,
+                    hasNext: skip + staff.length < total,
+                    hasPrev: page > 1
+                }
+            }
+        });
     } catch (error) {
         console.error('Error getting staff:', error);
         console.error('Error stack:', error.stack);
@@ -971,40 +919,17 @@ exports.getAllStaff = async (req, res) => {
 // Get all staff for agent assignment dropdown
 exports.getStaffForAssignment = async (req, res) => {
     try {
-        try {
-            const staff = await Admin.find({
-                role: 'staff',
-                isActive: true
-            })
-                .select('firstName lastName email department designation employeeId')
-                .sort({ firstName: 1 });
+        const staff = await Admin.find({
+            role: 'staff',
+            isActive: true
+        })
+            .select('firstName lastName email department designation employeeId')
+            .sort({ firstName: 1 });
 
-            res.json({
-                success: true,
-                data: staff
-            });
-        } catch (dbError) {
-            console.log('Database error, using mock data for staff assignment:', dbError.message);
-
-            // Use mock data as fallback
-            const staff = mockStaff
-                .filter(s => s.role === 'staff' && s.isActive)
-                .map(s => ({
-                    _id: s._id,
-                    firstName: s.firstName,
-                    lastName: s.lastName,
-                    email: s.email,
-                    department: s.department,
-                    designation: s.designation,
-                    employeeId: s.employeeId
-                }))
-                .sort((a, b) => a.firstName.localeCompare(b.firstName));
-
-            res.json({
-                success: true,
-                data: staff
-            });
-        }
+        res.json({
+            success: true,
+            data: staff
+        });
     } catch (error) {
         console.error('Error getting staff for assignment:', error);
         res.status(500).json({
@@ -1182,39 +1107,17 @@ exports.deleteStaff = async (req, res) => {
 // Get all staff for agent assignment dropdown
 exports.getStaffForAssignment = async (req, res) => {
     try {
-        try {
-            const staff = await Admin.find({
-                role: 'staff',
-                isActive: true
-            })
-                .select('firstName lastName email department designation employeeId')
-                .sort({ firstName: 1 });
+        const staff = await Admin.find({
+            role: 'staff',
+            isActive: true
+        })
+            .select('firstName lastName email department designation employeeId')
+            .sort({ firstName: 1 });
 
-            res.json({
-                success: true,
-                data: staff
-            });
-        } catch (dbError) {
-            console.log('Database error, using mock data for staff assignment:', dbError.message);
-
-            // Use mock data as fallback
-            const staff = mockStaff
-                .filter(s => s.role === 'staff' && s.isActive)
-                .map(s => ({
-                    _id: s._id,
-                    firstName: s.firstName,
-                    lastName: s.lastName,
-                    email: s.email,
-                    department: s.department,
-                    designation: s.designation,
-                    employeeId: s.employeeId
-                }));
-
-            res.json({
-                success: true,
-                data: staff
-            });
-        }
+        res.json({
+            success: true,
+            data: staff
+        });
     } catch (error) {
         console.error('Error fetching staff for assignment:', error);
         res.status(500).json({
@@ -1420,7 +1323,7 @@ exports.deleteStaff = async (req, res) => {
         }
 
         // Prevent deleting super admin
-        const staff = await Admin.findById(staffId);
+        const staff = require('mongoose').isValidObjectId(staffId) ? await Admin.findById(staffId) : null;
         if (!staff) {
             return res.status(404).json({
                 success: false,
@@ -1441,6 +1344,21 @@ exports.deleteStaff = async (req, res) => {
                 success: false,
                 message: 'Only Super Admin can delete senior staff'
             });
+        }
+
+        // Agents assigned to this staff member become Unassigned (the super admin can reassign them):
+        // confirm that first (frontend resends with ?force=true)
+        const assignedAgents = await User.countDocuments({ role: 'agent', assignedStaff: staff._id });
+        if (assignedAgents > 0 && req.query.force !== 'true') {
+            return res.status(409).json({
+                success: false,
+                code: 'STAFF_HAS_AGENTS',
+                assignedAgents,
+                message: `${staff.firstName} ${staff.lastName || ''}`.trim() + ` has ${assignedAgents} agent(s) assigned. They will become Unassigned.`
+            });
+        }
+        if (assignedAgents > 0) {
+            await User.updateMany({ role: 'agent', assignedStaff: staff._id }, { $set: { assignedStaff: null } });
         }
 
         await Admin.findByIdAndDelete(staffId);

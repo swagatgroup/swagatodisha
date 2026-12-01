@@ -77,7 +77,14 @@ const UserManagement = ({ userType = 'students', rowHoverClass = 'hover:bg-gray-
                 endpoint = '/api/admin/staff';
             }
 
-            const response = await api.get(endpoint);
+            // Agent/staff lists are paged and searched on the server
+            const params = (userType === 'agents' || userType === 'staff') ? {
+                page: currentPage,
+                limit: 10,
+                ...(searchTerm.trim() && { search: searchTerm.trim() }),
+                ...((filterStatus === 'active' || filterStatus === 'inactive') && { isActive: filterStatus === 'active' })
+            } : undefined;
+            const response = await api.get(endpoint, { params });
             let usersData = [];
 
             // Handle different response formats
@@ -116,14 +123,10 @@ const UserManagement = ({ userType = 'students', rowHoverClass = 'hover:bg-gray-
             console.error('Error fetching users:', error);
             closeLoading();
 
-            // Use mock data as fallback when API fails
-            // Using mock data as fallback
-            const mockUsers = generateMockUsers(userType);
-            setUsers(mockUsers);
-            setTotalPages(Math.ceil(mockUsers.length / 10));
-
-            // Don't show error for now, just use mock data
-            // handleApiError(error, 'Failed to load users');
+            // Never show made-up people: an empty list plus the real error
+            setUsers([]);
+            setTotalPages(1);
+            handleApiError(error, 'Failed to load users');
         } finally {
             setLoading(false);
         }
@@ -362,7 +365,20 @@ const UserManagement = ({ userType = 'students', rowHoverClass = 'hover:bg-gray-
                 endpoint = `/api/admin/staff/${userId}`;
             }
 
-            await api.delete(endpoint);
+            try {
+                await api.delete(endpoint);
+            } catch (error) {
+                // Agent still has students / staff still has agents: confirm again, then delete for real
+                const code = error.response?.data?.code;
+                if (code !== 'AGENT_HAS_STUDENTS' && code !== 'STAFF_HAS_AGENTS') throw error;
+                closeLoading();
+                const again = code === 'AGENT_HAS_STUDENTS'
+                    ? await showConfirm('Agent has students', `${error.response.data.message} Delete the agent anyway?`, 'warning')
+                    : await showConfirm('Staff has agents', `${error.response.data.message} Delete the staff member anyway?`, 'warning');
+                if (!again || !again.isConfirmed) return;
+                showLoading('Deleting user...');
+                await api.delete(`${endpoint}?force=true`);
+            }
 
             setUsers(prev => prev.filter(user => (user._id || user.id) !== userId));
             closeLoading();
@@ -423,12 +439,12 @@ const UserManagement = ({ userType = 'students', rowHoverClass = 'hover:bg-gray-
                         type="text"
                         placeholder="Search users..."
                         value={searchTerm}
-                        onChange={(e) => setSearchTerm(e.target.value)}
+                        onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }}
                         className="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-[#0E1A3D]"
                     />
                     <select
                         value={filterStatus}
-                        onChange={(e) => setFilterStatus(e.target.value)}
+                        onChange={(e) => { setFilterStatus(e.target.value); setCurrentPage(1); }}
                         className="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-[#0E1A3D]"
                     >
                         <option value="all">All Status</option>
@@ -523,9 +539,15 @@ const UserManagement = ({ userType = 'students', rowHoverClass = 'hover:bg-gray-
                                     <div className="text-sm text-gray-500 dark:text-gray-300">{user.phone || user.phoneNumber}</div>
                                 </td>
                                 <td className="px-6 py-4 whitespace-nowrap">
-                                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getStatusColor(user.status)}`}>
-                                        {user.status ? user.status.charAt(0).toUpperCase() + user.status.slice(1) : 'Unknown'}
-                                    </span>
+                                    {(() => {
+                                        // Agents/staff carry isActive, not a status string
+                                        const status = user.status || (typeof user.isActive === 'boolean' ? (user.isActive ? 'active' : 'inactive') : '');
+                                        return (
+                                            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${getStatusColor(status)}`}>
+                                                {status ? status.charAt(0).toUpperCase() + status.slice(1) : 'Unknown'}
+                                            </span>
+                                        );
+                                    })()}
                                 </td>
                                 {userType === 'students' && (
                                     <>
@@ -543,7 +565,7 @@ const UserManagement = ({ userType = 'students', rowHoverClass = 'hover:bg-gray-
                                             {user.referralCode || 'N/A'}
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100">
-                                            {user.totalReferrals || 0} (₹{user.totalCommission ? user.totalCommission.toLocaleString() : '0'})
+                                            {user.totalReferrals || 0} (₹{(user.totalCommission || user.referralStats?.totalCommission || 0).toLocaleString()})
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-100">
                                             {user.assignedStaff ? (user.assignedStaff.firstName + ' ' + user.assignedStaff.lastName) : 'Unassigned'}
@@ -583,7 +605,7 @@ const UserManagement = ({ userType = 'students', rowHoverClass = 'hover:bg-gray-
                                         <>
                                         <button
                                             onClick={() => handleEdit(user)}
-                                            className="text-[#0E1A3D] hover:text-purple-900"
+                                            className="text-[#0E1A3D] hover:text-purple-900 dark:text-blue-300 dark:hover:text-blue-200"
                                         >
                                             Edit
                                         </button>
@@ -592,7 +614,7 @@ const UserManagement = ({ userType = 'students', rowHoverClass = 'hover:bg-gray-
                                                 setSelectedUser(user);
                                                 setShowPasswordModal(true);
                                             }}
-                                            className="text-[#004D98] hover:text-blue-900"
+                                            className="text-[#004D98] hover:text-blue-900 dark:text-sky-400 dark:hover:text-sky-300"
                                         >
                                             Reset Password
                                         </button>
@@ -600,7 +622,7 @@ const UserManagement = ({ userType = 'students', rowHoverClass = 'hover:bg-gray-
                                         )}
                                         {canDeleteRow(user) && (
                                         <button
-                                            onClick={() => handleDelete(user.id)}
+                                            onClick={() => handleDelete(user._id || user.id)}
                                             className="text-red-600 hover:text-red-900"
                                         >
                                             Delete

@@ -304,7 +304,7 @@ userSchema.methods.generateReferralCode = function () {
     // Example: raj69a25 (Rajesh, phone ending 69, agent, year 2025)
 
     const namePrefix = this.fullName ?
-        this.fullName.replace(/\s+/g, '').substring(0, 3).toLowerCase() : 'xxx';
+        (this.fullName.replace(/[^a-zA-Z]/g, '').substring(0, 3).toLowerCase() || 'xxx') : 'xxx';
     const phoneSuffix = this.phoneNumber ? this.phoneNumber.slice(-2) : '00';
 
     const roleMap = {

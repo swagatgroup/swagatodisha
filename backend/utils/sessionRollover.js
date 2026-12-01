@@ -41,6 +41,45 @@ const ensureAcademicRecords = () => {
     );
 };
 
+const loadCourseDurations = async () => {
+    const durations = new Map();
+    const courses = await CollegeCourse.collection.find({ durationYears: { $gte: 1 } }, { projection: { college: 1, courseName: 1, durationYears: 1 } }).toArray();
+    courses.forEach(c => durations.set(courseKey(c.college, c.courseName), c.durationYears));
+    return durations;
+};
+
+// The 1 March on which the session after `session` starts (shown to admins as the next automatic run)
+const nextRolloverDate = (session) => `${session + 1}-03-01`;
+
+// Read-only preview for the admin dialog: how many students a run would move now, and how many
+// ACTIVE students sit on courses with no duration set (those can never be promoted or completed).
+const previewSessionRollover = async (now = new Date()) => {
+    const session = getCurrentSession(now);
+    await ensureAcademicRecords();
+    const durations = await loadCourseDurations();
+    const preview = { session, nextRollover: nextRolloverDate(session), activeStudents: 0, due: 0, dueNoDuration: 0, dueStale: 0, activeNoDuration: 0, coursesNoDuration: [] };
+    const missing = new Map();
+    const active = StudentApplication.collection.find(
+        { status: 'COMPLETE', 'academic.status': 'ACTIVE' },
+        { projection: { academic: 1, 'courseDetails.selectedCollege': 1, 'courseDetails.selectedCourse': 1 } }
+    );
+    for await (const app of active) {
+        preview.activeStudents++;
+        const duration = durations.get(courseKey(app.courseDetails?.selectedCollege, app.courseDetails?.selectedCourse));
+        if (!duration) {
+            preview.activeNoDuration++;
+            const name = String(app.courseDetails?.selectedCourse || 'Unknown course').trim();
+            missing.set(name, (missing.get(name) || 0) + 1);
+        }
+        if (!(app.academic.currentSession < session)) continue;
+        if (!duration) preview.dueNoDuration++;
+        else if (session - app.academic.currentSession > duration) preview.dueStale++;
+        else preview.due++;
+    }
+    preview.coursesNoDuration = [...missing.entries()].sort((a, b) => b[1] - a[1]).map(([course, students]) => ({ course, students }));
+    return preview;
+};
+
 // Moves every ACTIVE student behind the current session up to it. Safe to run any number of times:
 // only students with currentSession < session are touched, and each update re-checks that in its filter.
 const runSessionRollover = async ({ trigger, runBy = null, now = new Date() }) => {
@@ -50,9 +89,7 @@ const runSessionRollover = async ({ trigger, runBy = null, now = new Date() }) =
     // Work out the changes first (read-only). Students that can't be moved (no course duration,
     // bad registration date) stay behind for good, so they alone must not make the scheduler log a run.
     const counts = { promoted: 0, completed: 0, skippedDiscontinued: 0, skippedNoDuration: 0, skippedStale: 0 };
-    const durations = new Map();
-    const courses = await CollegeCourse.collection.find({ durationYears: { $gte: 1 } }, { projection: { college: 1, courseName: 1, durationYears: 1 } }).toArray();
-    courses.forEach(c => durations.set(courseKey(c.college, c.courseName), c.durationYears));
+    const durations = await loadCourseDurations();
 
     const promoteOps = [];
     const completeOps = [];
@@ -84,8 +121,9 @@ const runSessionRollover = async ({ trigger, runBy = null, now = new Date() }) =
             }
         });
     }
-    if (trigger === 'scheduler' && !promoteOps.length && !completeOps.length) {
-        return { session, skipped: true, counts };
+    // Nothing to move: don't log an empty run (manual runs used to pile up "Promoted: 0" entries)
+    if (!promoteOps.length && !completeOps.length) {
+        return { session, skipped: true, nextRollover: nextRolloverDate(session), counts };
     }
 
     // A run that crashed keeps its lock; release it after an hour
@@ -135,4 +173,4 @@ const startSessionRolloverScheduler = () => {
     setInterval(tick, CHECK_INTERVAL_MS).unref();
 };
 
-module.exports = { getCurrentSession, ensureAcademicRecords, runSessionRollover, startSessionRolloverScheduler };
+module.exports = { getCurrentSession, ensureAcademicRecords, previewSessionRollover, runSessionRollover, startSessionRolloverScheduler };
