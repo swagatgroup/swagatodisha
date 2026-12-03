@@ -18,13 +18,73 @@ export const STATUS_STYLE = {
 
 const currentMonth = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date()).slice(0, 7);
 
+// Step-by-step help for turning location on, picked by device and by what went wrong
+const ol = (steps) => `<ol style="text-align:left;margin:0 0 10px 18px;list-style:decimal;font-size:14px;line-height:1.5">${steps.map((s) => `<li>${s}</li>`).join('')}</ol>`;
+const h = (t) => `<p style="text-align:left;font-weight:600;margin:10px 0 4px">${t}</p>`;
+const SITE_STEPS = h('Allow location for this site')
+    + ol([
+        'Click the <b>lock / settings icon</b> at the left of the address bar. In the installed Swagat app, click the <b>⋮ menu</b> at the top right, then <b>App info</b>.',
+        'Set <b>Location</b> to <b>Allow</b>.',
+        'Close this box and press <b>Try again</b> (or reload the page).',
+    ]);
+const DEVICE_STEPS = {
+    windows: h('Turn on location in Windows')
+        + ol([
+            'Press the <b>Windows key</b>, type <b>Location privacy settings</b> and open it.',
+            'Turn on <b>Location services</b>.',
+            'Turn on <b>Let apps access your location</b> and <b>Let desktop apps access your location</b>.',
+            'Keep <b>Wi-Fi switched on</b> (laptops find their location through Wi-Fi), then press <b>Try again</b>.',
+        ]),
+    mac: h('Turn on location on Mac')
+        + ol([
+            'Open <b>System Settings → Privacy &amp; Security → Location Services</b>.',
+            'Turn on <b>Location Services</b>, and turn it on for <b>Google Chrome</b> (or Safari / Edge).',
+            'Keep <b>Wi-Fi switched on</b>, then press <b>Try again</b>.',
+        ]),
+    android: h('Turn on location on Android')
+        + ol(['Swipe down from the top of the screen and tap <b>Location</b> to turn it on.', 'Then press <b>Try again</b>.']),
+    ios: h('Turn on location on iPhone')
+        + ol([
+            'Open <b>Settings → Privacy &amp; Security → Location Services</b> and turn it on.',
+            'In the same list, open <b>Safari Websites</b> (or Chrome) and choose <b>While Using the App</b>.',
+            'Then press <b>Try again</b>.',
+        ]),
+};
+const deviceKind = () => {
+    const ua = navigator.userAgent || '';
+    if (/android/i.test(ua)) return 'android';
+    if (/iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return 'ios';
+    if (/mac os/i.test(ua)) return 'mac';
+    return 'windows';
+};
+const locationHelpHtml = (err) => {
+    const device = DEVICE_STEPS[deviceKind()];
+    let steps;
+    if (err.reason === 'site-blocked') steps = SITE_STEPS + device;
+    else if (err.reason === 'insecure' || err.reason === 'unsupported') steps = '';
+    else steps = device + SITE_STEPS;
+    return `<p style="margin-bottom:6px">${err.message}</p>${steps}`;
+};
+
 // Asks for the location first (required), then opens the camera. Returns the location or null.
+// If location fails, shows a how-to guide with a "Try again" button.
 export const locateForAttendance = async () => {
-    try {
-        return await getCurrentLocation();
-    } catch (err) {
-        Swal.fire({ icon: 'warning', title: 'Location needed', text: err.message, confirmButtonColor: '#0E1A3D' });
-        return null;
+    for (;;) {
+        try {
+            return await getCurrentLocation();
+        } catch (err) {
+            const res = await Swal.fire({
+                icon: 'warning',
+                title: 'Turn on location to mark attendance',
+                html: locationHelpHtml(err),
+                showCancelButton: true,
+                confirmButtonText: 'Try again',
+                cancelButtonText: 'Close',
+                confirmButtonColor: '#0E1A3D',
+                width: 560,
+            });
+            if (!res.isConfirmed) return null;
+        }
     }
 };
 

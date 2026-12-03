@@ -10,16 +10,16 @@ const CollegeCourse = require('../models/CollegeCourse');
 const College = require('../models/College');
 const { findCollegeCourse } = require('../utils/courseSeats');
 const {
-    QUALIFICATION_LEVELS, QUALIFICATION_LABELS, QUALIFICATION_DOCUMENTS, requiredQualifications
+    QUALIFICATION_LEVELS, QUALIFICATION_LABELS, QUALIFICATION_DOCUMENTS, requiredQualifications, resolveAdmissionLevel
 } = require('../config/qualifications');
 
 // Upload slots that belong to a qualification level (required by the course level, not always)
 const ACADEMIC_DOC_KEYS = new Set(Object.values(QUALIFICATION_DOCUMENTS).flat());
 
-// Admission level of the application's course (undefined for courses that don't have one yet)
+// Admission level of the application: its stream (10th / 12th), the course level, or the course name
 const getAdmissionLevel = async (application) => {
     try {
-        return (await findCollegeCourse(application))?.admissionLevel || undefined;
+        return resolveAdmissionLevel(await findCollegeCourse(application), application.courseDetails?.stream);
     } catch (e) {
         return undefined;
     }

@@ -34,6 +34,31 @@ const REQUIRED_QUALIFICATIONS = {
 // Courses without an admission level keep the old rule: Class 10 is required
 export const requiredQualifications = (admissionLevel) => REQUIRED_QUALIFICATIONS[admissionLevel] || ['CLASS_10'];
 
+// Admission level guessed from a course or stream name, for courses the admin hasn't given a level.
+// A course needs only what comes before it: Class 10 asks for the class before, Class 12 asks for Class 10, and so on.
+const LEVEL_PATTERNS = [
+    ['DOCTORATE', /\b(phd|mphil)\b|doctor/],
+    ['POST_GRADUATION', /\bmaster|post ?grad|\bpg\b|\bpgd|\b(ma|msc|mcom|mba|mca|mtech|med|msw|mlibs?|mfc|llm|bed|blibs?)\b/],
+    ['GRADUATION', /\bbachelor|graduat|\bdegree|\bug\b|\b(ba|bsc|bcom|bba|bca|btech|bsw|bpharm|llb|gnm|anm|deled|dmlt|dmrt)\b|elementary education|nursing|para ?medical/],
+    ['CLASS_12', /higher secondary|senior secondary|\+ ?2|plus ?two|\b12(th)?\b|\bxii\b|intermediate|\bchse\b|\biti\b|polytechnic|diploma in .*(engineering|technology)/],
+    ['CLASS_10', /\bsecondary\b|\b10(th)?\b|\bclass x\b|matric|high school/],
+    ['SCHOOL', /\bclass ?[1-9]\b|\b[1-9](st|nd|rd|th)\b|primary|middle school|\bnursery\b/],
+];
+export const inferAdmissionLevel = (name) => {
+    const text = String(name || '').toLowerCase().replace(/\./g, '');
+    if (!text.trim()) return undefined;
+    const hit = LEVEL_PATTERNS.find(([, re]) => re.test(text));
+    return hit ? hit[0] : undefined;
+};
+
+// Level used for an application: a school-level stream ("10th", "12th") decides first (board courses
+// offer both), then the level the admin set on the course, then the course name.
+export const resolveAdmissionLevel = (course, stream) => {
+    const fromStream = inferAdmissionLevel(stream);
+    if (['SCHOOL', 'CLASS_10', 'CLASS_12'].includes(fromStream)) return fromStream;
+    return course?.admissionLevel || inferAdmissionLevel(course?.courseName) || fromStream;
+};
+
 // Upload slots that prove each level; any one of them is enough
 export const QUALIFICATION_DOCUMENTS = {
     BELOW_10: ['previous_class_marksheet'],

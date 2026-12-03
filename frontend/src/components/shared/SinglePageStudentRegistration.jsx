@@ -14,7 +14,7 @@ import { hasPower } from "../../utils/seniorPowers";
 import Swal from 'sweetalert2';
 import AcademicQualificationsSection from "./AcademicQualificationsSection";
 import UndertakingSection, { undertakingRules, validateUndertaking } from "./UndertakingSection";
-import { requiredQualifications, validateQualification, serializeQualifications, QUALIFICATION_LABELS } from "../../utils/qualifications";
+import { requiredQualifications, resolveAdmissionLevel, validateQualification, serializeQualifications, QUALIFICATION_LABELS } from "../../utils/qualifications";
 
 const BLANK_FORM = {
     personalDetails: {
@@ -191,8 +191,11 @@ const SinglePageStudentRegistration = ({
     const getSelectedCourseData = () =>
         getCoursesForCollege().find(c => c.courseName === formData.courseDetails.selectedCourse) || null;
 
-    // Decides which previous qualifications are required (set per course by the admin)
-    const admissionLevel = getSelectedCourseData()?.admissionLevel;
+    // Decides which previous qualifications are required: the stream (10th / 12th), the level the admin set, or the course name
+    const admissionLevel = resolveAdmissionLevel(getSelectedCourseData(), formData.courseDetails.stream);
+    // Marksheets named in the admission-type hint, e.g. ", Class 10 Marksheet" (none for Class 1 to 9)
+    const qualificationDocsHint = requiredQualifications(admissionLevel)
+        .map((level) => `, ${level === 'BELOW_10' ? 'Previous Class' : QUALIFICATION_LABELS[level]} Marksheet`).join('');
     const undertakingRule = undertakingRules({ userRole, referralMode });
 
     // Present address saved as a copy of the permanent one when "same" is ticked
@@ -2652,13 +2655,13 @@ const SinglePageStudentRegistration = ({
                           : 'bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-300'
                       }`}>
                         {currentAdmType === 'paid' && (
-                          <><i className="fa-solid fa-circle-info mr-1"></i> Required: Passport Photo, Aadhar Card, 10th Marksheet. <strong>Add all Qualification Documents as per your Course.</strong></>
+                          <><i className="fa-solid fa-circle-info mr-1"></i> Required: Passport Photo, Aadhar Card{qualificationDocsHint}. <strong>Add all Qualification Documents as per your Course.</strong></>
                         )}
                         {currentAdmType === 'free' && ['SC', 'ST'].includes(cat) && (
-                          <><i className="fa-solid fa-circle-info mr-1"></i> Required: Passport Photo, Aadhar Card, 10th Marksheet, Caste Certificate, Income Certificate, Resident Certificate.</>
+                          <><i className="fa-solid fa-circle-info mr-1"></i> Required: Passport Photo, Aadhar Card{qualificationDocsHint}, Caste Certificate, Income Certificate, Resident Certificate.</>
                         )}
                         {currentAdmType === 'free' && ['General', 'OBC'].includes(cat) && (
-                          <><i className="fa-solid fa-circle-info mr-1"></i> Required: Passport Photo, Aadhar Card, 10th Marksheet, Caste Certificate, Income Certificate, Resident Certificate, <strong>EITHER PM Kisan Number OR CM Kisan Number (any one is mandatory).</strong></>
+                          <><i className="fa-solid fa-circle-info mr-1"></i> Required: Passport Photo, Aadhar Card{qualificationDocsHint}, Caste Certificate, Income Certificate, Resident Certificate, <strong>EITHER PM Kisan Number OR CM Kisan Number (any one is mandatory).</strong></>
                         )}
                       </div>
                     </div>

@@ -4,7 +4,7 @@ import jsPDF from 'jspdf';
 import html2canvas from 'html2canvas';
 import api from '../../utils/api';
 import { useSession } from '../../contexts/SessionContext';
-import { requiredQualifications, qualificationTotals, QUALIFICATION_DOCUMENTS, QUALIFICATION_LABELS, QUALIFICATION_LEVELS } from '../../utils/qualifications';
+import { requiredQualifications, resolveAdmissionLevel, qualificationTotals, QUALIFICATION_DOCUMENTS, QUALIFICATION_LABELS, QUALIFICATION_LEVELS } from '../../utils/qualifications';
 import { studentUndertaking, agentUndertaking } from '../../utils/undertakingText';
 
 const ApplicationPDFGenerator = ({ formData, application, onPDFGenerated, onCancel, skipDocumentValidation = false, autoGenerate = false, hideUI = false, colleges: propColleges }) => {
@@ -113,7 +113,7 @@ const ApplicationPDFGenerator = ({ formData, application, onPDFGenerated, onCanc
                 if (pd.hasDisability) needed.push(['disability_certificate', 'Disability Certificate']);
                 if (pd.isExServiceman) needed.push(['ex_serviceman_certificate', 'Ex-Serviceman Certificate']);
                 const missingLabels = needed.filter(([key]) => !docs[key]).map(([, label]) => label);
-                requiredQualifications(course?.admissionLevel).forEach(level => {
+                requiredQualifications(resolveAdmissionLevel(course, pdfContent.courseDetails.stream)).forEach(level => {
                     if (!QUALIFICATION_DOCUMENTS[level].some(key => docs[key])) {
                         missingLabels.push(`${QUALIFICATION_LABELS[level]} Marksheet / Certificate`);
                     }
