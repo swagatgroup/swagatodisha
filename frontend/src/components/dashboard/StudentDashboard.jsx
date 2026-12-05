@@ -3,6 +3,7 @@ import { Squares2X2Icon, UsersIcon, UserGroupIcon, UserIcon, UserPlusIcon, Clipb
 import { motion } from 'framer-motion';
 import { useAuth } from '../../contexts/AuthContext';
 import DashboardLayout from './DashboardLayout';
+import ChatWidget from '../chat/ChatWidget';
 import ProfileCompletionModal from '../modals/ProfileCompletionModal';
 import InteractivePieChart from '../analytics/InteractivePieChart';
 import DetailModal from '../analytics/DetailModal';
@@ -119,7 +120,15 @@ const StudentDashboard = () => {
     const renderSidebarContent = () => {
         switch (activeSidebarItem) {
             case 'registration':
-                return <StudentRegistrationWorkflow onStudentUpdate={() => setActiveSidebarItem('documents')} />;
+                // Student home: live chats sit in the free space beside the form on wide screens, below it otherwise
+                return (
+                    <div className="xl:flex xl:items-start xl:gap-6">
+                        <div className="min-w-0 xl:flex-1">
+                            <StudentRegistrationWorkflow onStudentUpdate={() => setActiveSidebarItem('documents')} />
+                        </div>
+                        <ChatWidget className="mt-6 xl:sticky xl:top-6 xl:w-80 xl:shrink-0" />
+                    </div>
+                );
             case 'dashboard':
                 return (
                     <>

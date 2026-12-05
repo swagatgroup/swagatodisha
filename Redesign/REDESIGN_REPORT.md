@@ -543,3 +543,13 @@ All shown only inside the dashboards and the application form. Factual data was 
 - Attendance, location error messages: "Location permission was denied. Allow location for this site in your browser settings, then try again." → "Location is blocked for this site. Allow it in your browser, then try again." or (when the site is allowed but the device is off) "Location is turned off on this computer or phone. Turn it on, then try again."; "Finding your location took too long. Move near a window or turn on GPS, then try again." → "Finding your location took too long. Turn on Wi-Fi and location, then try again."; "Could not find your location. Turn on location (GPS) on this device, then try again." → "Could not find your location. Turn on location and Wi-Fi on this device, then try again."; "…Please use Chrome or Safari." → "…Please use Chrome or Edge."
 - Attendance, new step-by-step guide inside that pop-up: "Allow location for this site" (lock / settings icon or the app's ⋮ menu → App info → Location: Allow → Try again), and one device section picked automatically: "Turn on location in Windows" (Location privacy settings → Location services → Let apps / desktop apps access your location → keep Wi-Fi on), "Turn on location on Mac", "Turn on location on Android", "Turn on location on iPhone".
 - Application form, Admission Type hint: "Required: Passport Photo, Aadhar Card, 10th Marksheet…" → "Required: Passport Photo, Aadhar Card, {marksheets this course needs}…", e.g. "Previous Class Marksheet" for a Class 10 course, "Class 10 Marksheet" for Class 12, "Class 10 Marksheet, Class 12 (+2) Marksheet" for a bachelor's course, nothing extra for Class 1 to 9 (the free-admission hints changed the same way).
+
+## Copy added on 2026-12-05 (always-on chat card on every dashboard home)
+
+All shown only inside the dashboards. Factual data was not touched. The card sits beside the two pie charts on the Super Admin, Staff and Agent home screens (below them on narrower screens), and beside the application form on the student home screen (below it on narrower screens).
+
+- Card title: "Messages", with the unread count and a live/connecting dot ("Live" / "Connecting…").
+- Icon buttons: "New chat" (label "Start a new chat") and "Open messages" (label "Open all messages").
+- While loading: "Loading your chats…".
+- Empty state (new): headline "Your chats show up here"; text "Message your Swagat team directly and see every reply right on your dashboard."; button "Start a chat".
+- Last-message previews in a one-to-one chat now start with "You: " when the last message was yours (same as group chats already did). "This message was deleted", "Photo", "File", "typing…" and the suspended-access note reuse the existing chat wording.

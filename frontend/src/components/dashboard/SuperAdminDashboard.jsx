@@ -7,6 +7,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useDarkMode } from '../../contexts/DarkModeContextSimple';
 import { useSession } from '../../contexts/SessionContext';
 import DashboardLayout from './DashboardLayout';
+import ChatWidget from '../chat/ChatWidget';
 import UserManagement from '../admin/UserManagement';
 import StudentManagement from '../admin/StudentManagement';
 import StudentPasswordReset from '../admin/StudentPasswordReset';
@@ -718,8 +719,8 @@ const SuperAdminDashboard = () => {
                                     {/* Unified Status Filters Row */}
                                     <StatusFilterRow counts={active} activeKey={filterStatus} onSelect={handleStatClick} />
                                     
-                                    {/* Charts Section */}
-                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+                                    {/* Charts Section + live chats */}
+                                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 mb-8">
                                         <div className="bg-white dark:bg-[#122048] rounded-xl p-4 shadow-sm border border-gray-100 dark:border-gray-700 flex flex-col items-center justify-center">
                                             <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 w-full text-center">Application Progress</h3>
                                             <div className="w-full max-w-sm">
@@ -737,6 +738,8 @@ const SuperAdminDashboard = () => {
                                                 />
                                             </div>
                                         </div>
+
+                                        <ChatWidget className="md:col-span-2 xl:col-span-1" />
                                     </div>
                                 </div>
                             );

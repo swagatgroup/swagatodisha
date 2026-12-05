@@ -11,6 +11,7 @@ import { motion } from "framer-motion";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSession } from "../../contexts/SessionContext";
 import DashboardLayout from "./DashboardLayout";
+import ChatWidget from "../chat/ChatWidget";
 import StudentRegistrationWorkflow from "./tabs/StudentRegistrationWorkflow";
 import AgentApplicationStatus from "./tabs/AgentApplicationStatus";
 import AgentStudentsTab from "./tabs/AgentStudentsTab";
@@ -252,7 +253,7 @@ const EnhancedAgentDashboard = () => {
               />
 
               {/* 2-Column Charts Grid: Application Progress + Payment Status Overview */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 mb-8">
                 {/* Left: Application Progress 3D Pie Chart */}
                 <div className="bg-white dark:bg-[#122048] rounded-2xl p-4 shadow-sm border border-gray-100 dark:border-gray-700 flex flex-col items-center justify-center">
                   <h3 className="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 w-full text-center">Application Progress</h3>
@@ -273,6 +274,9 @@ const EnhancedAgentDashboard = () => {
                     />
                   </div>
                 </div>
+
+                {/* Live chats, always visible on the home screen */}
+                <ChatWidget className="md:col-span-2 xl:col-span-1" />
               </div>
             </div>
 

@@ -10,6 +10,7 @@ import ChatThread, { Avatar, ROLE_LABEL, formatTime } from './ChatThread';
 import { GroupCreator, GroupInfo } from './GroupPanels';
 import StoriesView from './Stories';
 import { enableChatPush, syncChatPush } from '../../utils/chatPush';
+import { publishChat, resetChat, setChatActions } from './chatWidgetStore';
 
 const SOCKET_URL = API_BASE_URL || undefined; // dev: same origin through the Vite proxy
 const GROUP_CREATOR_ROLES = ['super_admin', 'staff', 'agent'];
@@ -63,6 +64,7 @@ const ChatLauncher = ({ user }) => {
     const [open, setOpen] = useState(false);
     const [view, setView] = useState('chats'); // chats | new | students | blocks
     const [conversations, setConversations] = useState([]);
+    const [loaded, setLoaded] = useState(false); // first list load finished (for the home widget)
     const [chatStatus, setChatStatus] = useState(null);
     const [online, setOnline] = useState(() => new Set());
     const [thread, setThread] = useState(null); // { conversationId, other, participants, readOnly }
@@ -92,7 +94,7 @@ const ChatLauncher = ({ user }) => {
             setChatStatus(res.data.chatStatus || null);
             if (res.data.me) setServerMe((prev) => (prev && prev.id === res.data.me.id ? prev : res.data.me));
             return list;
-        } catch { return null; /* shown as an empty list */ }
+        } catch { return null; /* shown as an empty list */ } finally { setLoaded(true); }
     }, []);
 
     // List and unread badge load even while the live connection is still starting
@@ -391,6 +393,21 @@ const ChatLauncher = ({ user }) => {
     };
 
     const totalUnread = conversations.reduce((sum, c) => sum + (c.unread || 0), 0);
+
+    // ─── Dashboard home widget: share the live list and let it open chats here ──
+    useEffect(() => {
+        publishChat({ ready: loaded, meId: me.id, conversations, online, typing, connected, chatStatus });
+    }, [loaded, me.id, conversations, online, typing, connected, chatStatus]);
+
+    useEffect(() => {
+        setChatActions({
+            openConversation: (c) => { setView('chats'); setOpen(true); openConversation(c); },
+            openHome: () => { setThread(null); setInfoOpen(false); setView('chats'); setOpen(true); },
+            openNew: () => { setThread(null); setInfoOpen(false); setView('new'); setOpen(true); },
+        });
+    });
+
+    useEffect(() => () => resetChat(), []);
 
     return (
         <>
